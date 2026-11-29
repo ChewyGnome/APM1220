@@ -1,0 +1,967 @@
+---
+title: "Formative Assessment 6"
+author: "Sindayen, Lorenzo Danilo V."
+subtitle: "APM1220 - Applied Multivariate Data Analysis"
+date: "November 29, 2026"
+output:
+  pdf_document:
+    latex_engine: xelatex
+  html_document:
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+library(tidyverse)
+library(knitr)
+library(MASS)
+library(MVN)
+library(biotools)
+library(caret)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 8,
+  fig.height = 5
+)
+
+set.seed(123)
+```
+
+# 1.0 – Data Exploration and Preparation
+
+## 1.1 Import the Seeds Dataset and Identify Its Variables
+
+The Seeds Dataset contains geometrical measurements of wheat kernels belonging to three different wheat varieties. It consists of 210 observations and eight variables, including seven numerical measurements and one categorical response variable. The dataset is imported into R using `read.table()` and since the original dataset does not contain column names, the variable names are assigned manually.
+
+```{r}
+seeds <- read.table("seeds_dataset.txt", header = FALSE)
+
+colnames(seeds) <- c(
+  "Area",
+  "Perimeter",
+  "Compactness",
+  "Kernel_Length",
+  "Kernel_Width",
+  "Asymmetry_Coefficient",
+  "Kernel_Groove_Length",
+  "Class"
+)
+
+cat("Number of observations:", nrow(seeds), "\n")
+cat("Number of variables:", ncol(seeds), "\n")
+
+names(seeds)
+```
+
+## 1.2 Identify the response variable and numerical predictors
+
+```{r}
+seeds$Class <- factor(
+  seeds$Class,
+  levels = c(1, 2, 3),
+  labels = c("Kama", "Rosa", "Canadian")
+)
+
+predictor_vars <- c(
+  "Area",
+  "Perimeter",
+  "Compactness",
+  "Kernel_Length",
+  "Kernel_Width",
+  "Asymmetry_Coefficient",
+  "Kernel_Groove_Length"
+)
+
+response_var <- "Class"
+
+str(seeds)
+
+cat("Response variable:", response_var, "\n")
+cat("Numerical predictors:\n")
+print(predictor_vars)
+```
+
+
+## 1.3 Present descriptive statistics for the seven numerical variables
+
+```{r}
+descriptive_stats <- seeds %>%
+  summarise(
+    across(
+      all_of(predictor_vars),
+      list(
+        Mean = ~mean(.x, na.rm = TRUE),
+        SD = ~sd(.x, na.rm = TRUE),
+        Median = ~median(.x, na.rm = TRUE),
+        Minimum = ~min(.x, na.rm = TRUE),
+        Maximum = ~max(.x, na.rm = TRUE)
+      )
+    )
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = c("Variable", ".value"),
+    names_pattern = "(.+)_(Mean|SD|Median|Minimum|Maximum)"
+  )
+
+kable(
+  descriptive_stats,
+  digits = 3,
+  caption = "Descriptive Statistics of the Seven Numerical Predictors"
+)
+```
+
+
+## 1.4 Examine the distribution of observations across the three wheat varieties
+
+```{r}
+class_distribution <- seeds %>%
+  count(Class, name = "Frequency") %>%
+  mutate(
+    Percentage = Frequency / sum(Frequency) * 100
+  )
+
+kable(
+  class_distribution,
+  digits = 2,
+  caption = "Distribution of Observations Across Wheat Varieties"
+)
+```
+
+The class distribution is also visualized using a bar chart.
+
+```{r}
+ggplot(class_distribution, aes(x = Class, y = Frequency, fill = Class)) +
+  geom_col() +
+  geom_text(
+    aes(label = Frequency),
+    vjust = -0.5
+  ) +
+  labs(
+    title = "Distribution of Wheat Varieties",
+    x = "Wheat Variety",
+    y = "Number of Observations"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+
+## 1.5 Check for missing values and potential outliers
+
+```{r}
+missing_values <- data.frame(
+  Variable = names(seeds),
+  Missing_Values = colSums(is.na(seeds))
+)
+
+kable(
+  missing_values,
+  caption = "Missing Values in the Seeds Dataset"
+)
+```
+
+Potential outliers are identified using the interquartile range (IQR) method. An observation is flagged when its value falls below $Q_1 - 1.5(IQR)$ or above $Q_3 + 1.5(IQR)$.
+
+```{r}
+outlier_summary <- lapply(predictor_vars, function(variable) {
+
+  Q1 <- quantile(seeds[[variable]], 0.25, na.rm = TRUE)
+  Q3 <- quantile(seeds[[variable]], 0.75, na.rm = TRUE)
+  IQR_value <- IQR(seeds[[variable]], na.rm = TRUE)
+
+  lower_bound <- Q1 - 1.5 * IQR_value
+  upper_bound <- Q3 + 1.5 * IQR_value
+
+  outlier_indices <- which(
+    seeds[[variable]] < lower_bound |
+      seeds[[variable]] > upper_bound
+  )
+
+  data.frame(
+    Variable = variable,
+    Lower_Bound = lower_bound,
+    Upper_Bound = upper_bound,
+    Number_of_Outliers = length(outlier_indices)
+  )
+}) %>%
+  bind_rows()
+
+kable(
+  outlier_summary,
+  digits = 3,
+  caption = "Potential Outliers Identified Using the IQR Method"
+)
+```
+
+Boxplots are generated to visualize the distributions and potential extreme observations.
+
+```{r}
+seeds_long <- seeds %>%
+  pivot_longer(
+    cols = all_of(predictor_vars),
+    names_to = "Variable",
+    values_to = "Measurement"
+  )
+
+ggplot(
+  seeds_long,
+  aes(x = Class, y = Measurement, fill = Class)
+) +
+  geom_boxplot() +
+  facet_wrap(
+    ~Variable,
+    scales = "free",
+    ncol = 2
+  ) +
+  labs(
+    title = "Boxplots of Geometrical Measurements by Wheat Variety",
+    x = "Wheat Variety",
+    y = "Measurement"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+
+# 2.0 – Exploratory Analysis and Assumption Checking
+
+## 2.1 Generate graphical representations of the numerical predictors
+
+```{r}
+ggplot(
+  seeds_long,
+  aes(x = Measurement, fill = Class)
+) +
+  geom_density(alpha = 0.4) +
+  facet_wrap(
+    ~Variable,
+    scales = "free",
+    ncol = 2
+  ) +
+  labs(
+    title = "Distribution of Geometrical Measurements by Wheat Variety",
+    x = "Measurement",
+    y = "Density",
+    fill = "Wheat Variety"
+  ) +
+  theme_minimal()
+```
+
+Scatterplots are also generated to examine relationships between selected pairs of geometrical measurements and determine whether the wheat varieties form distinguishable groups.
+
+```{r}
+ggplot(
+  seeds,
+  aes(x = Area, y = Perimeter, color = Class)
+) +
+  geom_point(size = 2, alpha = 0.8) +
+  labs(
+    title = "Area vs. Perimeter",
+    x = "Area",
+    y = "Perimeter",
+    color = "Wheat Variety"
+  ) +
+  theme_minimal()
+
+ggplot(
+  seeds,
+  aes(x = Kernel_Length, y = Kernel_Width, color = Class)
+) +
+  geom_point(size = 2, alpha = 0.8) +
+  labs(
+    title = "Kernel Length vs. Kernel Width",
+    x = "Kernel Length",
+    y = "Kernel Width",
+    color = "Wheat Variety"
+  ) +
+  theme_minimal()
+
+ggplot(
+  seeds,
+  aes(
+    x = Compactness,
+    y = Kernel_Groove_Length,
+    color = Class
+  )
+) +
+  geom_point(size = 2, alpha = 0.8) +
+  labs(
+    title = "Compactness vs. Kernel Groove Length",
+    x = "Compactness",
+    y = "Kernel Groove Length",
+    color = "Wheat Variety"
+  ) +
+  theme_minimal()
+```
+
+**Interpretation:**
+
+The univariate density plots reveal distinct morphological differences across the three wheat varieties, particularly among size-related features. Area, Perimeter, Kernel_Length, and Kernel_Width follow a consistent size hierarchy where Canadian kernels are the smallest, Kama kernels are intermediate, and Rosa kernels are the largest, showing minimal overlap between the Canadian and Rosa distributions. For Kernel_Groove_Length, Rosa stands out with substantially higher values (peaking near $5.9$--$6.0$) and almost no overlap with the other two varieties, whereas Canadian and Kama overlap heavily between $5.0$ and $5.2$. Conversely, Compactness separates Canadian---which exhibits lower values centered around $0.850$ with a wider spread---from Kama and Rosa, both of which share higher, nearly identical distributions peaking around $0.875$--$0.885$. Finally, Asymmetry_Coefficient displays considerable overlap across all varieties from roughly $1$ to $8$, though Kama skews slightly lower (peaking around $2.3$), Rosa centers near $3.4$, and Canadian skews higher toward $4.8$.
+
+Examining the bivariate scatter plots further clarifies how these variables interact to separate the varieties. The plot of Area versus Perimeter demonstrates a very strong, positive linear relationship across all samples, suggesting that kernel perimeter increases proportionally with area. Along this linear band, the varieties form three ordered clusters --- with Canadian in the lower-left (Area $\approx 10.5$--$13.5$, Perimeter $\approx 12.4$--$14.0$), Kama in the center (Area $\approx 13.0$--$16.5$, Perimeter $\approx 13.5$--$15.5$), and Rosa in the upper-right (Area $\approx 15.5$--$21.2$, Perimeter $\approx 14.7$--$17.2$) --- though their tight collinearity suggests potential redundancy if both are included in linear models. Similarly, Kernel_Length versus Kernel_Width exhibits a strong positive linear trend with slightly wider within-group dispersion, separating Canadian (bottom-left), Kama (center), and Rosa (upper-right) while capturing subtle variations in kernel aspect ratio. In contrast, Compactness versus Kernel_Groove_Length shows no strong global linear correlation, yet provides an effective two-dimensional partition through feature interaction. While Kernel_Groove_Length isolates Rosa in the upper region ($> 5.6$), Compactness horizontally divides the lower region --- where Canadian and Kama otherwise overlap in groove length --- placing Canadian predominantly to the left ($< 0.875$) and Kama to the right ($> 0.865$).
+
+
+## 2.2 Examine the multivariate normality assumption within each wheat variety
+
+LDA and QDA assume that the predictors follow a multivariate normal distribution within each class. Therefore, multivariate normality is examined separately for Kama, Rosa, and Canadian wheat varieties using the Henze-Zirkler test.
+
+**Hypotheses:**
+
+* $H_0$: The observations within the wheat variety follow a multivariate normal distribution.
+* $H_1$: The observations within the wheat variety do not follow a multivariate normal distribution.
+
+The significance level is set at $\alpha = 0.05$.
+
+```{r}
+normality_results <- list()
+
+for (variety in levels(seeds$Class)) {
+
+  group_data <- seeds %>%
+    filter(Class == variety) %>%
+    dplyr::select(all_of(predictor_vars))
+
+  cat("\nMultivariate Normality Test for", variety, "\n")
+
+  normality_results[[variety]] <- MVN::mvn(
+    data = group_data,
+    mvn_test = "hz"
+  )
+
+  print(normality_results[[variety]])
+}
+```
+
+
+**Interpretation:**
+
+For the Kama variety ($n = 70$), the Henze-Zirkler test yields a statistic of $1.256$ with $p < 0.001$, leading to the rejection of $H_0$ at $\alpha = 0.05$ and suggesting that the observations do not follow a joint multivariate normal distribution, even though all seven individual variables pass the Anderson-Darling univariate normality test ($p$-values ranging from $0.099$ for Asymmetry_Coefficient to $0.958$ for Compactness) with mild skewness and near-normal kurtosis except for Asymmetry_Coefficient (skewness $= 0.850$, kurtosis $= 3.966$). Similarly, for the Rosa variety ($n = 70$), theHenze-Zirkler test produces a statistic of $1.151$ with $p < 0.001$, rejecting $H_0$ at $\alpha = 0.05$ and showing a departure from multivariate normality, while six of the seven variables satisfy univariate normality ($p \ge 0.080$) and Area deviates significantly (statistic $= 1.104$, $p = 0.006$), accompanied by slight negative skewness across size and groove measurements (around $-0.335$ to $-0.364$), elevated kurtosis for Kernel_Groove_Length ($3.957$), and lower kurtosis for Compactness ($2.275$). In contrast, for the Canadian variety ($n = 70$), the Henze-Zirkler test gives a statistic of $0.964$ with $p = 0.145$; because $p > 0.05$, we fail to reject $H_0$, supporting joint multivariate normality despite a significant univariate departure in Kernel_Width (statistic $= 0.850$, $p = 0.027$) while the remaining six variables pass ($p$-values from $0.066$ for Area to $0.863$ for Compactness), reflecting smaller mean dimensions (such as Area mean $= 11.874$ and Kernel_Width mean $= 2.854$), higher Asymmetry_Coefficient (mean $= 4.788$, reaching up to $8.456$), and lighter tails across most measurements (kurtosis between $2.105$ and $2.549$). Across all three varieties, Canadian is the only group that satisfies the joint multivariate normality assumption at $\alpha = 0.05$ ($p = 0.145$), whereas Kama ($p < 0.001$) and Rosa ($p < 0.001$) both violate it, demonstrating that marginal normality does not guarantee joint multivariate normality --- as seen in Kama --- and a single univariate departure does not necessarily invalidate multivariate normality --- as seen in Canadian --- so parametric multivariate methods relying on multivariate normality should be applied cautiously, particularly for Kama and Rosa.
+
+
+## 2.3 Perform Box's M-test to examine the equality of covariance matrices
+
+LDA assumes that the covariance matrices of the predictor variables are equal across the different wheat varieties. QDA does not require this assumption because it estimates a separate covariance matrix for each class. Box's M-test is performed to determine whether the covariance matrices of Kama, Rosa, and Canadian wheat varieties are statistically equal.
+
+**Hypotheses:**
+
+* $H_0$: The covariance matrices of the three wheat varieties are equal.
+* $H_1$: At least one wheat variety has a covariance matrix that differs from the others.
+
+The significance level is set at $\alpha = 0.05$.
+
+```{r}
+box_m_result <- biotools::boxM(
+  seeds[, predictor_vars],
+  grouping = seeds$Class
+)
+
+box_m_result
+```
+
+**Interpretation:**
+
+Box's M-test for homogeneity of covariance matrices yields an approximate chi-square statistic of $674.12$ with $56$ degrees of freedom and a $p$-value $< 2.2 \times 10^{-16}$. Since the $p$-value is well below $\alpha = 0.05$, we reject the null hypothesis of equal covariance matrices across the three wheat varieties, suggesting a violation of the homoscedasticity assumption and that quadratic discriminant analysis (QDA) or robust multivariate methods may be more appropriate than linear discriminant analysis (LDA).
+
+
+## Interpret the diagnostic results and explain their implications for choosing between LDA and QDA
+
+Overall, the diagnostic assumption checks indicate that key parametric assumptions are violated across the three wheat varieties, warranting careful model selection. Specifically, the Henze-Zirkler tests at $\alpha = 0.05$ show that only the Canadian variety satisfies joint multivariate normality ($p = 0.145$), whereas both Kama ($p < 0.001$) and Rosa ($p < 0.001$) depart significantly from multivariate normality despite most individual features passing univariate Anderson-Darling tests. Furthermore, Box's M-test rejects the homogeneity of covariance matrices across the varieties ($\chi^2 = 674.12$, $\text{df} = 56$, $p < 2.2 \times 10^{-16}$), demonstrating substantial differences in group dispersion. In addition, exploratory scatter plots highlight strong collinearity among size-related features such as Area and Perimeter, which can introduce redundancy in linear models. Because both multivariate normality and equal covariance assumptions are breached, classical linear discriminant analysis (LDA) and standard parametric MANOVA should be interpreted with caution, and more flexible or robust alternatives --- such as quadratic discriminant analysis (QDA), regularized discriminant methods, or non-parametric approaches --- are better suited for modeling these wheat varieties.
+
+
+# 3.0 - Model Development: LDA and QDA
+
+## 3.1 Partition the dataset into training and testing sets
+
+The dataset is divided into training and testing sets using a 70:30 ratio. Stratified random sampling is applied to preserve the proportions of the three wheat varieties in both subsets. The same partition is used for LDA and QDA to ensure that their classification performances can be compared fairly.
+
+```{r}
+set.seed(123)
+
+train_indices <- caret::createDataPartition(
+  seeds$Class,
+  p = 0.70,
+  list = FALSE
+)
+
+train_data <- seeds[train_indices, ]
+test_data <- seeds[-train_indices, ]
+
+cat("Training observations:", nrow(train_data), "\n")
+cat("Testing observations:", nrow(test_data), "\n")
+
+cat("\nTraining class distribution:\n")
+print(table(train_data$Class))
+
+cat("\nTesting class distribution:\n")
+print(table(test_data$Class))
+```
+
+**Interpretation:**
+The dataset was successfully divided into **$147$ training observations ($70\%$)** and **$63$ testing observations ($30\%$)** using stratified random sampling. Both subsets maintained an equal distribution across the three wheat varieties: the training set contains $49$ observations each for Kama, Rosa, and Canadian, while the testing set contains $21$ observations each. This confirms that the class proportions were preserved during partitioning, providing both LDA and QDA with the same balanced training and testing datasets for a fair comparison of their predictive performance. 
+
+
+## 3.2 Fit the Linear Discriminant Analysis (LDA) model
+
+```{r}
+lda_model <- MASS::lda(
+  Class ~ Area +
+    Perimeter +
+    Compactness +
+    Kernel_Length +
+    Kernel_Width +
+    Asymmetry_Coefficient +
+    Kernel_Groove_Length,
+  data = train_data
+)
+
+lda_model
+```
+
+```{r}
+lda_predictions <- predict(
+  lda_model,
+  newdata = test_data
+)
+
+lda_predicted_class <- lda_predictions$class
+lda_posterior <- as.data.frame(lda_predictions$posterior)
+
+lda_results <- data.frame(
+  Actual_Class = test_data$Class,
+  Predicted_Class = lda_predicted_class,
+  lda_posterior
+)
+
+head(lda_results, 10)
+```
+
+**Interpretation:**
+The LDA and QDA models were successfully fitted using all seven geometrical predictors and the same training dataset. Both models estimated equal prior probabilities of $0.3333$ for each wheat variety, reflecting the balanced training classes. The group means show that Rosa generally has the largest measurements for Area, Perimeter, Compactness, Kernel Length, Kernel Width, and Kernel Groove Length, while Canadian has the highest mean Asymmetry Coefficient. For LDA, the two discriminant functions account for $65.65\%$ and $34.35\%$ of the total discriminant information, respectively. Together, these functions provide the linear separation of the three wheat varieties, while QDA allows more flexible quadratic boundaries by estimating separate covariance matrices for each class.
+
+## 3.3 Fit the Quadratic Discriminant Analysis (QDA) model
+
+```{r}
+qda_model <- MASS::qda(
+  Class ~ Area +
+    Perimeter +
+    Compactness +
+    Kernel_Length +
+    Kernel_Width +
+    Asymmetry_Coefficient +
+    Kernel_Groove_Length,
+  data = train_data
+)
+
+qda_model
+```
+
+```{r}
+qda_predictions <- predict(
+  qda_model,
+  newdata = test_data
+)
+
+qda_predicted_class <- qda_predictions$class
+qda_posterior <- as.data.frame(qda_predictions$posterior)
+
+qda_results <- data.frame(
+  Actual_Class = test_data$Class,
+  Predicted_Class = qda_predicted_class,
+  qda_posterior
+)
+
+head(qda_results, 10)
+```
+
+**Interpretation:**
+Both models generated predicted class memberships and posterior probabilities for the testing observations. The results show that most of the displayed Kama observations were correctly classified by both models, with posterior probabilities generally strongly favoring the predicted class. However, some differences occurred: for example, the observation with index $24$ was classified as Canadian by both models despite its actual class being Kama, while the observation with index $20$ was classified as Kama by LDA but Canadian by QDA. These results demonstrate how posterior probabilities indicate each model's confidence in its predictions and how the models can assign different classes to the same observation.
+
+
+## 3.4 Compare the predicted class memberships and posterior probabilities
+
+```{r}
+prediction_comparison <- data.frame(
+  Actual_Class = test_data$Class,
+  LDA_Predicted = lda_predicted_class,
+  QDA_Predicted = qda_predicted_class
+)
+
+head(prediction_comparison, 15)
+```
+
+```{r}
+prediction_agreement <- data.frame(
+  Model = c("LDA", "QDA"),
+  Correct_Classifications = c(
+    sum(lda_predicted_class == test_data$Class),
+    sum(qda_predicted_class == test_data$Class)
+  ),
+  Incorrect_Classifications = c(
+    sum(lda_predicted_class != test_data$Class),
+    sum(qda_predicted_class != test_data$Class)
+  )
+)
+
+kable(
+  prediction_agreement,
+  caption = "Correct and Incorrect Classifications on the Testing Dataset"
+)
+```
+
+**Interpretation:**
+The prediction comparison shows that LDA and QDA produced mostly similar classifications, although some observations received different predicted classes. Based on the testing results, LDA correctly classified **$60$ out of $63$ observations**, with only $3$ misclassifications, whereas QDA correctly classified **$58$ observations**, with $5$ misclassifications. This suggests that LDA performed better on the testing dataset, achieving approximately **$95.24\%$ accuracy**, compared with QDA's **$92.06\%$ accuracy**. Although both models demonstrated strong classification performance, LDA produced fewer incorrect predictions and therefore showed a slight advantage in this initial comparison.
+
+# 4.0 – Model Evaluation and Comparison
+
+## 4.1 Construct and interpret the confusion matrices
+
+**LDA confusion matrix**
+
+```{r}
+lda_confusion_matrix <- table(
+  Actual = test_data$Class,
+  Predicted = lda_predicted_class
+)
+
+lda_confusion_matrix
+```
+
+**Interpretation:**
+The LDA confusion matrix shows that the model correctly classified $19$ out of $21$ Kama observations, all $21$ Rosa observations, and $20$ out of $21$ Canadian observations. It misclassified two Kama observations as Canadian and one Canadian observation as Kama. Overall, LDA correctly classified $60$ of the $63$ testing observations, demonstrating strong classification performance, particularly for the Rosa variety, which was classified without any errors.
+
+**QDA confusion matrix**
+
+```{r}
+qda_confusion_matrix <- table(
+  Actual = test_data$Class,
+  Predicted = qda_predicted_class
+)
+
+qda_confusion_matrix
+```
+
+**Interpretation:**
+The QDA confusion matrix shows that the model correctly classified $16$ out of $21$ Kama observations, all $21$ Rosa observations, and all $21$ Canadian observations. However, it misclassified one Kama observation as Rosa and four Kama observations as Canadian. Although QDA perfectly classified the Rosa and Canadian varieties, its errors in identifying Kama resulted in five incorrect predictions. This suggests that QDA had greater difficulty distinguishing Kama from the other varieties compared with LDA.
+
+
+## 4.2 Calculate classification accuracy and misclassification rate
+
+Classification accuracy measures the proportion of testing observations correctly classified by a model. The misclassification rate measures the proportion incorrectly classified.
+
+The formulas are:
+
+$$\text{Accuracy} = \frac{\text{Number of Correct Predictions}}{\text{Total Number of Predictions}}$$
+
+$$\text{Misclassification Rate} = 1 - \text{Accuracy}$$
+
+```{r}
+lda_accuracy <- mean(
+  lda_predicted_class == test_data$Class
+)
+
+qda_accuracy <- mean(
+  qda_predicted_class == test_data$Class
+)
+
+accuracy_comparison <- data.frame(
+  Model = c("LDA", "QDA"),
+  Accuracy = c(lda_accuracy, qda_accuracy),
+  Misclassification_Rate = c(
+    1 - lda_accuracy,
+    1 - qda_accuracy
+  )
+)
+
+kable(
+  accuracy_comparison,
+  digits = 4,
+  caption = "Testing Accuracy and Misclassification Rate"
+)
+```
+
+**Interpretation:**
+The results show that LDA achieved a testing accuracy of $95.24%$ and a misclassification rate of $4.76%$, while QDA achieved an accuracy of $92.06%$ and a misclassification rate of $7.94%$. LDA therefore outperformed QDA on the testing dataset, correctly classifying $60$ of the $63$ observations compared with QDA's $58$. The lower misclassification rate also suggests that LDA made fewer incorrect predictions, which implies that its linear classification boundaries were more effective for this dataset.
+
+## 4.3 Calculate sensitivity and specificity for each class
+
+Sensitivity and specificity are calculated using a one-versus-rest approach. Each wheat variety is treated as the positive class, while the other two varieties are combined into the negative class.
+
+The formulas are:
+
+$$\text{Sensitivity} = \frac{TP}{TP + FN}$$
+
+$$\text{Specificity} = \frac{TN}{TN + FP}$$
+
+Where:
+
+* $TP$: True Positives
+* $TN$: True Negatives
+* $FP$: False Positives
+* $FN$: False Negatives
+
+The following function calculates sensitivity and specificity separately for each wheat variety.
+
+```{r}
+calculate_class_metrics <- function(actual, predicted, model_name) {
+
+  class_levels <- levels(actual)
+
+  results <- lapply(class_levels, function(current_class) {
+
+    TP <- sum(
+      actual == current_class &
+        predicted == current_class
+    )
+
+    FN <- sum(
+      actual == current_class &
+        predicted != current_class
+    )
+
+    FP <- sum(
+      actual != current_class &
+        predicted == current_class
+    )
+
+    TN <- sum(
+      actual != current_class &
+        predicted != current_class
+    )
+
+    data.frame(
+      Model = model_name,
+      Wheat_Variety = current_class,
+      Sensitivity = TP / (TP + FN),
+      Specificity = TN / (TN + FP)
+    )
+  })
+
+  bind_rows(results)
+}
+
+lda_class_metrics <- calculate_class_metrics(
+  test_data$Class,
+  lda_predicted_class,
+  "LDA"
+)
+
+qda_class_metrics <- calculate_class_metrics(
+  test_data$Class,
+  qda_predicted_class,
+  "QDA"
+)
+
+class_metrics <- bind_rows(
+  lda_class_metrics,
+  qda_class_metrics
+)
+
+kable(
+  class_metrics,
+  digits = 4,
+  caption = "Sensitivity and Specificity by Wheat Variety"
+)
+```
+
+**Interpretation:**
+The class-specific results show that LDA achieved sensitivities of $90.48\%$ for Kama, $100\%$ for Rosa, and $95.24\%$ for Canadian, with corresponding specificities of $97.62\%$, $100\%$, and $95.24\%$. QDA achieved sensitivities of $76.19\%$ for Kama, $100\%$ for Rosa, and $100\%$ for Canadian, with specificities of $100\%$, $97.62\%$, and $90.48\%$, respectively. Both models perfectly identified Rosa, while QDA also correctly identified every Canadian observation. However, LDA demonstrated better sensitivity for Kama, indicating that it was more effective at recognizing this variety. Overall, LDA provided a more balanced classification performance across the three wheat varieties.
+
+## 4.4 Perform cross-validation
+
+Ten-fold stratified cross-validation is performed using the training dataset to evaluate the stability of the LDA and QDA models. The training observations are divided into ten folds while maintaining the class proportions as closely as possible. For each iteration, nine folds are used to fit the model and the remaining fold is used to evaluate its predictions. This process is repeated until every fold has served as the validation set. Both models use the same fold assignments to ensure a fair comparison.
+
+```{r}
+set.seed(123)
+
+number_of_folds <- 10
+
+fold_id <- integer(nrow(train_data))
+
+for (variety in levels(train_data$Class)) {
+
+  class_indices <- which(train_data$Class == variety)
+
+  fold_id[class_indices] <- sample(
+    rep(
+      1:number_of_folds,
+      length.out = length(class_indices)
+    )
+  )
+}
+
+lda_cv_predictions <- factor(
+  rep(NA, nrow(train_data)),
+  levels = levels(train_data$Class)
+)
+
+qda_cv_predictions <- factor(
+  rep(NA, nrow(train_data)),
+  levels = levels(train_data$Class)
+)
+
+for (fold in 1:number_of_folds) {
+
+  validation_indices <- which(fold_id == fold)
+
+  fold_training_data <- train_data[-validation_indices, ]
+  fold_validation_data <- train_data[validation_indices, ]
+
+  fold_lda_model <- MASS::lda(
+    Class ~ Area +
+      Perimeter +
+      Compactness +
+      Kernel_Length +
+      Kernel_Width +
+      Asymmetry_Coefficient +
+      Kernel_Groove_Length,
+    data = fold_training_data
+  )
+
+  lda_cv_predictions[validation_indices] <- predict(
+    fold_lda_model,
+    newdata = fold_validation_data
+  )$class
+
+  fold_qda_model <- MASS::qda(
+    Class ~ Area +
+      Perimeter +
+      Compactness +
+      Kernel_Length +
+      Kernel_Width +
+      Asymmetry_Coefficient +
+      Kernel_Groove_Length,
+    data = fold_training_data
+  )
+
+  qda_cv_predictions[validation_indices] <- predict(
+    fold_qda_model,
+    newdata = fold_validation_data
+  )$class
+}
+
+lda_cv_accuracy <- mean(
+  lda_cv_predictions == train_data$Class
+)
+
+qda_cv_accuracy <- mean(
+  qda_cv_predictions == train_data$Class
+)
+
+cv_comparison <- data.frame(
+  Model = c("LDA", "QDA"),
+  Cross_Validation_Accuracy = c(
+    lda_cv_accuracy,
+    qda_cv_accuracy
+  ),
+  Cross_Validation_Error = c(
+    1 - lda_cv_accuracy,
+    1 - qda_cv_accuracy
+  )
+)
+
+kable(
+  cv_comparison,
+  digits = 4,
+  caption = "Ten-Fold Cross-Validation Results"
+)
+```
+
+**Interpretation:**
+The ten-fold cross-validation results show that LDA achieved an accuracy of $96.60\%$ and an error rate of $3.40\%$, while QDA achieved an accuracy of $95.92\%$ and an error rate of $4.08\%$. LDA therefore performed slightly better than QDA across the validation folds, demonstrating that it maintained a higher classification accuracy when evaluated on different subsets of the training data. Although the difference between the models is relatively small, these results suggest that LDA provides slightly more consistent predictive performance.
+
+## 4.5 Compare the predictive performance of LDA and QDA
+
+```{r}
+model_comparison <- data.frame(
+  Model = c("LDA", "QDA"),
+  Testing_Accuracy = c(
+    lda_accuracy,
+    qda_accuracy
+  ),
+  Testing_Misclassification_Rate = c(
+    1 - lda_accuracy,
+    1 - qda_accuracy
+  ),
+  Cross_Validation_Accuracy = c(
+    lda_cv_accuracy,
+    qda_cv_accuracy
+  ),
+  Cross_Validation_Error = c(
+    1 - lda_cv_accuracy,
+    1 - qda_cv_accuracy
+  )
+)
+
+kable(
+  model_comparison,
+  digits = 4,
+  caption = "Overall Comparison of LDA and QDA"
+)
+```
+
+The testing and cross-validation accuracies are also visualized for easier comparison.
+
+```{r}
+model_comparison_long <- model_comparison %>%
+  dplyr::select(
+    Model,
+    Testing_Accuracy,
+    Cross_Validation_Accuracy
+  ) %>%
+  pivot_longer(
+    cols = -Model,
+    names_to = "Evaluation",
+    values_to = "Accuracy"
+  )
+
+ggplot(
+  model_comparison_long,
+  aes(
+    x = Model,
+    y = Accuracy,
+    fill = Evaluation
+  )
+) +
+  geom_col(
+    position = "dodge"
+  ) +
+  labs(
+    title = "Predictive Performance of LDA and QDA",
+    x = "Classification Model",
+    y = "Accuracy",
+    fill = "Evaluation Method"
+  ) +
+  theme_minimal()
+```
+
+**Interpretation:**
+The overall comparison confirms that LDA outperformed QDA in both testing and cross-validation. LDA achieved a testing accuracy of $95.24\%$ and cross-validation accuracy of $96.60\%$, compared with QDA's $92.06\%$ and $95.92\%$, respectively. LDA also recorded lower misclassification and cross-validation error rates. The bar chart reinforces this comparison, showing higher accuracy for LDA under both evaluation methods. These results suggest that the additional flexibility of QDA's quadratic boundaries did not improve classification performance for this dataset. Instead, LDA's simpler linear boundaries provided more effective and consistent classification of the three wheat varieties.
+
+
+# 5.0 Statistical Interpretation and Conclusion
+
+* Which geometrical characteristics contribute to distinguishing the three wheat varieties?
+
+The group means suggest that Area, Perimeter, Compactness, Kernel Length, Kernel Width, and Kernel Groove Length generally have higher values for Rosa, while Canadian has the highest mean Asymmetry Coefficient. Kama generally has intermediate measurements for several characteristics. These differences suggest that combinations of the seven geometrical measurements contribute to distinguishing the three wheat varieties, with Area, Perimeter, Kernel Length, and Kernel Width showing particularly noticeable differences among their group means.
+
+* How do the classification boundaries of LDA and QDA differ?
+
+LDA produces linear classification boundaries because it assumes that all wheat varieties share a common covariance matrix. In contrast to this, QDA produces quadratic classification boundaries because it estimates a separate covariance matrix for each variety. Consequently, QDA can accommodate more complex differences in the distributions of the wheat varieties, while LDA provides a simpler classification approach with fewer parameters.
+
+* What does Box's M-test suggest about the covariance structures of the three varieties?
+
+Box's M-test produced a chi-square statistic of $674.12$ with $56$ degrees of freedom and a $p$-value below $2.2 \times 10^{-16}$. Since the $p$-value is significantly below $0.05$, the null hypothesis of equal covariance matrices is rejected. This indicates that the three wheat varieties have significantly different covariance structures, suggesting that the equal-covariance assumption of LDA is violated. Therefore, QDA may be theoretically more appropriate because it estimates a separate covariance matrix for each variety.
+
+* Is the empirical performance consistent with the theoretical assumptions of LDA and QDA?
+
+The empirical results does not fully align with the theoretical assumptions of the two models. Box's M-test ($p$-value $< 2.2 \times 10^{-16}$) suggests that the covariance matrices differ significantly across the three wheat varieties, violating an important assumption of LDA and theoretically favoring QDA. However, despite this violation, LDA achieved better predictive performance, with **$95.24\%$ testing accuracy and $96.60\%$ cross-validation accuracy**, compared with QDA's $92.06\%$ and $95.92\%$, respectively. Suggesting that LDA can still classify the wheat varieties effectively despite the unequal covariance structures, demonstrating that theoretical assumptions do not always determine actual predictive performance.
+
+* Which classification model would you recommend for identifying wheat varieties?
+
+From the results above it was found that LDA to be the recommended classification model for identifying the three wheat varieties. Achieving higher testing and cross-validation accuracy, lower error rates, and better overall classification performance than QDA. Its simpler structure also makes it a more practical choice for this dataset, provided that its assumptions are reasonably satisfied.
+
+* What are the limitations of the analysis?
+
+The analysis is limited by the relatively small dataset of $210$ observations, which may affect the reliability of covariance estimates, particularly for QDA. Potential outliers and departures from multivariate normality may also influence model performance. Additionally, the evaluation relies on a single $70:30$ train-test partition, although cross-validation provides further validation. Finally, the models use only the seven available geometrical measurements, so other characteristics that could help distinguish wheat varieties are not considered.
+
+# Conclusion
+
+This assessment examined the classification of three wheat varieties -—- Kama, Rosa, and Canadian using seven geometrical characteristics through Linear Discriminant Analysis (LDA) and Quadratic Discriminant Analysis (QDA). The exploratory analysis revealed differences in the geometrical measurements among the varieties, while Box's M-test indicated significantly unequal covariance matrices, suggesting a violation of LDA's equal-covariance assumption. Despite this, LDA achieved better predictive performance, obtaining $95.24\%$ testing accuracy and $96.60\%$ cross-validation accuracy, compared with QDA's $92.06\%$ and $95.92\%$, respectively. These findings demonstrate that although QDA was theoretically more suitable for the unequal covariance structures, LDA provided more accurate and consistent classifications in practice. Therefore, LDA is recommended for identifying the wheat varieties based on its superior empirical performance.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
