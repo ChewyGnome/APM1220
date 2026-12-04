@@ -1,0 +1,1646 @@
+---
+title: "Summative Assessment 1 - Exploratory Factor Analysis of Wine Quality: Examining the Underlying Physicochemical Characteristics"
+author: "Sindayen, Lorenzo Danilo V."
+subtitle: "APM1220 - Applied Multivariate Data Analysis"
+date: "October 14, 2026"
+output:
+  pdf_document:
+    latex_engine: xelatex
+  html_document:
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+library(MASS)
+library(tidyverse)
+library(knitr)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 8,
+  fig.height = 5
+)
+
+set.seed(123)
+```
+
+---
+
+\begin{center}
+\textit{GitHub Link:} \\
+\url{https://github.com/ChewyGnome/APM1220}
+\end{center}
+
+---
+
+# Introduction
+
+Wine quality is often associated with the mixture of physicochemical characteristics, which includes acidity, sugar concentration, sulfur dioxide levels, density, and alcohol content. These characteristics may differ between wine types and exhibit relationships that are difficult to understand by examining individual measurements in isolation. Multivariate statistical methods provide a systematic approach to investigating group differences, reducing dimensionality, and identifying underlying patterns in such data.
+
+In this report, the Wine Quality Dataset is examined to assess the physicochemical measurements and sensory quality scores for Portuguese Vinho Verde red and white wines.  The analysis focuses on the eleven physicochemical variables and investigates differences between wine colors, patterns of variability, and relationships among the measurements.
+
+Three multivariate techniques will be applied for this assessment namely: Multivariate Analysis of Variance (MANOVA), Principal Component Analysis (PCA), and Exploratory Factor Analysis (EFA) each serving different criteria in the analysis. MANOVA will test whether red and white wines differ in their combined physicochemical characteristics. PCA will investigate whether the eleven measurements can be summarized using fewer components while retaining a substantial proportion of the total variability. EFA will examine whether a smaller number of underlying latent factors can explain the relationships among the observed variables.
+
+# Research Questions and Hypotheses
+
+**Research Question 1 – MANOVA**
+
+The study addresses the following research questions:
+
+- $$H_0$$: The population mean vectors of the selected physicochemical variables are equal for red and white wines.
+
+
+- $$H_1$$: The population mean vectors differ between red and white wines.
+
+**Research Question 2 – PCA**
+
+Can the eleven physicochemical measurements be summarized using a smaller number of principal components while retaining a substantial proportion of the total variability?
+
+This question will be investigated through eigenvalues, explained variance, scree plots, component loadings, and appropriate component-retention criteria.
+
+**Research Question 3 – EFA**
+
+What underlying latent dimensions or factors explain the relationships among the eleven physicochemical measurements?
+
+This question will be investigated through factorability diagnostics, factor-retention criteria, extraction and rotation procedures, and interpretation of factor loadings and communalities.
+
+# Dataset Description
+
+The Wine Quality Dataset was obtained from the UCI Machine Learning Repository. It comprises two datasets: 1,599 red wine observations and 4,898 white wine observations, giving 6,497 observations when combined.
+
+The dataset contains eleven physicochemical variables: fixed acidity, volatile acidity, citric acid, residual sugar, chlorides, free sulfur dioxide, total sulfur dioxide, density, pH, sulphates, and alcohol. It also contains an integer-valued sensory quality score and a categorical variable identifying wine color.
+
+Wine color will serve as the grouping variable in MANOVA. The eleven physicochemical measurements will be used in PCA and EFA. The quality score will be retained for descriptive analysis but excluded from PCA and EFA, as required by the assessment.
+
+Dataset source: UCI Machine Learning Repository. Wine Quality Dataset. https://archive.ics.uci.edu/dataset/186/wine+quality
+
+# Methodology
+
+The analysis will be organized into five parts. Part A will prepare the combined dataset and examine its distributions, descriptive statistics, potential outliers, and correlation structure. Part B will conduct MANOVA and assess its assumptions. Part C will use standardized PCA to investigate dimensionality reduction. Part D will conduct EFA to investigate the latent structure of the physicochemical measurements. Part E will integrate the findings, discuss their implications, and identify limitations.
+
+All procedures will be implemented in R and documented in R Markdown. Statistical outputs and visualizations will be accompanied by interpretations grounded in the observed results.
+
+
+
+# Part A: Data Preparation and Exploratory Analysis
+
+## Data Import and Preparation
+
+```{r}
+red_wine <- readr::read_delim(
+  "winequality-red.csv",
+  delim = ";",
+  show_col_types = FALSE
+)
+
+white_wine <- readr::read_delim(
+  "winequality-white.csv",
+  delim = ";",
+  show_col_types = FALSE
+)
+
+red_wine <- red_wine %>%
+  mutate(color = "Red")
+
+white_wine <- white_wine %>%
+  mutate(color = "White")
+
+wine_data <- bind_rows(red_wine, white_wine) %>%
+  mutate(color = factor(color, levels = c("Red", "White")))
+
+physicochemical_vars <- c(
+  "fixed acidity",
+  "volatile acidity",
+  "citric acid",
+  "residual sugar",
+  "chlorides",
+  "free sulfur dioxide",
+  "total sulfur dioxide",
+  "density",
+  "pH",
+  "sulphates",
+  "alcohol"
+)
+
+dataset_overview <- tibble(
+  Measure = c(
+    "Total observations",
+    "Total variables",
+    "Red wine observations",
+    "White wine observations",
+    "Physicochemical variables"
+  ),
+  Count = c(
+    nrow(wine_data),
+    ncol(wine_data),
+    sum(wine_data$color == "Red"),
+    sum(wine_data$color == "White"),
+    length(physicochemical_vars)
+  )
+)
+
+kable(
+  dataset_overview,
+  caption = "Table 1. Overview of the Combined Wine Quality Dataset"
+)
+
+glimpse(wine_data)
+head(wine_data)
+```
+
+## Data Quality and Outlier Assessment
+
+Missing values and duplicate records will be examined before calculating descriptive statistics and correlations. Duplicate observations will be documented rather than automatically removed because repeated measurements do not necessarily represent erroneous records.
+
+```{r}
+missing_summary <- tibble(
+  Variable = names(wine_data),
+  Missing_Count = colSums(is.na(wine_data)),
+  Missing_Percentage = colMeans(is.na(wine_data)) * 100
+)
+
+kable(
+  missing_summary,
+  digits = 2,
+  caption = "Table 2. Missing Values by Variable"
+)
+
+cat("Total missing cells:", sum(is.na(wine_data)), "\n")
+cat(
+  "Observations with missing values:",
+  sum(!complete.cases(wine_data)),
+  "\n"
+)
+
+duplicate_summary <- tibble(
+  Check = c(
+    "Duplicate red wine records",
+    "Duplicate white wine records",
+    "Duplicate records in combined dataset",
+    "Repeated physicochemical profiles"
+  ),
+  Count = c(
+    sum(duplicated(red_wine)),
+    sum(duplicated(white_wine)),
+    sum(duplicated(wine_data)),
+    sum(duplicated(wine_data[physicochemical_vars]))
+  )
+)
+
+kable(
+  duplicate_summary,
+  caption = "Table 3. Duplicate Record Assessment"
+)
+```
+
+The duplicate checks distinguish exact repeated records from observations sharing the same physicochemical measurements. Any decision to remove observations must be justified and documented, rather than based solely on the presence of repeated values.
+
+**Univariate Outliers**
+
+Potential univariate outliers will be identified using the interquartile range (IQR) rule. An observation is flagged when its value falls below $$(Q_1-1.5(IQR))$$ or above $$(Q_3+1.5(IQR))$$.
+```{r}
+iqr_outlier_summary <- wine_data %>%
+  dplyr::select(all_of(physicochemical_vars)) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  group_by(Variable) %>%
+  summarise(
+    Q1 = quantile(Value, 0.25, na.rm = TRUE),
+    Q3 = quantile(Value, 0.75, na.rm = TRUE),
+    IQR = IQR(Value, na.rm = TRUE),
+    Lower_Bound = Q1 - 1.5 * IQR,
+    Upper_Bound = Q3 + 1.5 * IQR,
+    Outlier_Count = sum(
+      Value < Lower_Bound | Value > Upper_Bound,
+      na.rm = TRUE
+    ),
+    Outlier_Percentage = 100 * Outlier_Count / sum(!is.na(Value)),
+    .groups = "drop"
+  )
+
+kable(
+  iqr_outlier_summary,
+  digits = 2,
+  caption = "Table 4. Potential Univariate Outliers Using the IQR Rule"
+)
+```
+
+These observations are labeled potential outliers rather than confirmed errors. The presence of these ovservations will also be accounted when interpreting the distributions and evaluating the assumptions of the subsequent multivariate analyses.
+
+**Multivariate Outliers**
+
+Squared Mahalanobis distances will be used to identify observations that are unusual across the eleven physicochemical variables considered jointly. A conservative screening threshold based on the 99.9th percentile of the chi-squared distribution will be applied.
+
+```{r}
+chemical_data <- wine_data %>%
+  select(all_of(physicochemical_vars))
+
+complete_chemical <- complete.cases(chemical_data)
+
+mahalanobis_distances <- rep(NA_real_, nrow(wine_data))
+
+mahalanobis_distances[complete_chemical] <- mahalanobis(
+  chemical_data[complete_chemical, ],
+  center = colMeans(chemical_data[complete_chemical, ]),
+  cov = cov(chemical_data[complete_chemical, ])
+)
+
+mahalanobis_cutoff <- qchisq(
+  0.999,
+  df = length(physicochemical_vars)
+)
+
+multivariate_outliers <- tibble(
+  Observation = seq_len(nrow(wine_data)),
+  Color = wine_data$color,
+  Mahalanobis_Distance = mahalanobis_distances,
+  Potential_Outlier = mahalanobis_distances > mahalanobis_cutoff
+)
+
+cat(
+  "Mahalanobis distance cutoff:",
+  round(mahalanobis_cutoff, 3),
+  "\n"
+)
+
+cat(
+  "Potential multivariate outliers:",
+  sum(multivariate_outliers$Potential_Outlier, na.rm = TRUE),
+  "\n"
+)
+
+kable(
+  multivariate_outliers %>%
+    filter(Potential_Outlier) %>%
+    arrange(desc(Mahalanobis_Distance)) %>%
+    slice_head(n = 10),
+  digits = 3,
+  caption = "Table 5. Observations with the Largest Potential Multivariate Outliers"
+)
+```
+
+Mahalanobis distance screening identified 53 potential multivariate outliers among red wines (3.31%) and 110 among white wines (2.25%), for a total of 163 observations (approximately 2.51%). These observations have unusual combinations of the six selected physicochemical measurements relative to their respective group distributions. However, the diagnostic alone cannot determine whether they represent valid extreme wine profiles or data errors. They were therefore retained pending further examination, and their potential influence should be considered when interpreting the MANOVA results.
+
+## Descriptive Statistics and Distributions
+
+```{r}
+descriptive_stats <- wine_data %>%
+  select(all_of(physicochemical_vars), quality) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  group_by(Variable) %>%
+  summarise(
+    N = sum(!is.na(Value)),
+    Mean = mean(Value, na.rm = TRUE),
+    SD = sd(Value, na.rm = TRUE),
+    Minimum = min(Value, na.rm = TRUE),
+    Q1 = quantile(Value, 0.25, na.rm = TRUE),
+    Median = median(Value, na.rm = TRUE),
+    Q3 = quantile(Value, 0.75, na.rm = TRUE),
+    Maximum = max(Value, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+kable(
+  descriptive_stats,
+  digits = 3,
+  caption = "Table 6. Descriptive Statistics of Quantitative Variables"
+)
+```
+
+Histograms will be used to examine the distributions of the eleven physicochemical measurements. Free scales allow variables measured in different units and ranges to be inspected without one variable dominating the display.
+
+```{r}
+wine_long <- wine_data %>%
+  select(color, all_of(physicochemical_vars)) %>%
+  pivot_longer(
+    cols = all_of(physicochemical_vars),
+    names_to = "Variable",
+    values_to = "Value"
+  )
+
+ggplot(wine_long, aes(x = Value)) +
+  geom_histogram(bins = 30, color = "white") +
+  facet_wrap(~ Variable, scales = "free", ncol = 3) +
+  labs(
+    title = "Distributions of Wine Physicochemical Measurements",
+    x = "Measured Value",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+```
+
+The distributions will be examined for skewness, concentration of observations, and unusually large or small values. Since the variables use different scales, their raw standard deviations and ranges should not be interpreted as directly comparable measures of relative variability.
+
+## Correlation Analysis
+
+Pearson correlations will be calculated among the eleven physicochemical variables. Color and quality are excluded from this matrix so that the analysis focuses on the measurements used in PCA and EFA.
+
+```{r}
+correlation_matrix <- cor(
+  wine_data %>% select(all_of(physicochemical_vars)),
+  use = "complete.obs",
+  method = "pearson"
+)
+
+kable(
+  correlation_matrix,
+  digits = 3,
+  caption = "Table 7. Pearson Correlation Matrix of Physicochemical Variables"
+)
+
+strongest_correlations <- as.data.frame(
+  as.table(correlation_matrix)
+) %>%
+  rename(
+    Variable_1 = Var1,
+    Variable_2 = Var2,
+    Correlation = Freq
+  ) %>%
+  filter(as.character(Variable_1) < as.character(Variable_2)) %>%
+  mutate(Absolute_Correlation = abs(Correlation)) %>%
+  arrange(desc(Absolute_Correlation)) %>%
+  slice_head(n = 5)
+
+kable(
+  strongest_correlations,
+  digits = 3,
+  caption = "Table 8. Five Strongest Pairwise Correlations"
+)
+  
+correlation_long <- as.data.frame(
+  as.table(correlation_matrix)
+) %>%
+  rename(
+    Variable_1 = Var1,
+    Variable_2 = Var2,
+    Correlation = Freq
+  )
+
+ggplot(
+  correlation_long,
+  aes(x = Variable_1, y = Variable_2, fill = Correlation)
+) +
+  geom_tile() +
+  geom_text(aes(label = sprintf("%.2f", Correlation)), size = 2.5) +
+  scale_fill_gradient2(
+    low = "blue",
+    mid = "white",
+    high = "red",
+    midpoint = 0,
+    limits = c(-1, 1)
+  ) +
+  labs(
+    title = "Correlation Heatmap of Physicochemical Variables",
+    x = NULL,
+    y = NULL,
+    fill = "Correlation"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+The correlation matrix will be examined to identify strong positive and negative relationships. These associations provide initial evidence about the structure of the measurements and will inform the subsequent PCA and EFA. Correlation alone does not establish causation.
+
+## Comparison of Red and White Wines
+
+Boxplots will compare the distributions of the physicochemical variables between the two wine colors. This provides a concise visual assessment of differences in medians, spread, and potential outliers before selecting dependent variables for MANOVA.
+
+```{r}
+ggplot(
+  wine_long,
+  aes(x = color, y = Value, fill = color)
+) +
+  geom_boxplot(outlier.alpha = 0.25) +
+  facet_wrap(~ Variable, scales = "free", ncol = 3) +
+  labs(
+    title = "Physicochemical Measurements by Wine Color",
+    x = "Wine Color",
+    y = "Measured Value"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+To support the visual comparison, the group means of the eleven physicochemical variables are summarized using:
+
+```{r}
+group_means <- wine_data %>%
+  group_by(color) %>%
+  summarise(
+    across(
+      all_of(physicochemical_vars),
+      ~ mean(.x, na.rm = TRUE)
+    ),
+    .groups = "drop"
+  )
+
+kable(
+  group_means,
+  digits = 3,
+  caption = "Table 9. Mean Physicochemical Measurements by Wine Color"
+)
+```
+
+The boxplots and group means will be used to identify the most noticeable descriptive differences between the red and white wines.
+
+## Interpretation and Summary 
+
+**Which variables appear most variable?**
+
+The standard deviations, interquartile ranges, and observed ranges in Table 6 will be used to identify the variables with the greatest variability. Variables with larger standard deviations exhibit greater absolute dispersion around their means, while larger interquartile ranges suggest greater variability among the middle 50% of observations. Because the variables are measured on different scales, these measures must be interpreted in the context of their respective units.
+
+**Which variables appear strongly correlated?**
+
+Table 8 and the correlation heatmap identify the strongest pairwise relationships among the eleven physicochemical variables. Strong positive correlations suggests that two measurements tend to increase together, whereas strong negative correlations suggests that higher values of one variable tend to accompany lower values of another. These relationships are relevant to PCA and EFA because they help reveal whether the measurements share patterns of variation.
+
+**Are there noticeable differences between red and white wines?**
+
+The boxplots in Section A.5 and the group means in Table 9 provide the basis for comparing red and white wines. Differences in medians, means, spread, and distributions will be used to identify the physicochemical characteristics that appear most distinct between the two wine colors. These are descriptive comparisons; their statistical significance will be assessed using MANOVA in Part B.
+
+**Are there potential outliers or unusual observations?**
+
+Tables 4 and 5 summarize potential univariate and multivariate outliers, respectively. The IQR method identifies unusually high or low values for individual variables, while Mahalanobis distances identify observations that are unusual across multiple physicochemical measurements considered jointly. Flagged observations will be treated as candidates for further examination rather than automatically classified as errors or removed from the dataset.
+
+**Are there variables that may require special consideration before PCA or EFA?**
+
+Variables with markedly different measurement scales, skewed distributions, potential extreme observations, or strong correlations require consideration before dimensionality reduction. PCA will use standardized variables so that measurements with larger numerical scales do not dominate solely because of their units. For EFA, the correlation structure and factorability diagnostics will be examined in Part D to determine whether the data are suitable for identifying underlying latent factors. Potential outliers will also be considered when interpreting the results.
+
+**Overall interpretation.** The exploratory findings established the initial characteristics of the combined wine dataset identifying the features that needs to be address in the subsequent analyses. The actual variables, correlation pairs, group differences, and outlier counts must be specified using the numerical results and plots produced by the preceding R Markdown chunks.
+
+
+# Part B: Multivariate Analysis of Variance (MANOVA)
+
+## Research Question, Variable Selection, Hypotheses
+
+**Research Question**
+
+Do red and white wines differ significantly in their combined physicochemical characteristics?
+
+**Variable Selection**
+
+The independent variable for this analysis is the wine color, consisting of two groups which is red and white. Six physicochemical variables were selected as dependent variables: fixed acidity, volatile acidity, residual sugar, chlorides, density, and alcohol.
+
+These variables were selected because they represent different aspects of wine chemistry. Fixed acidity and volatile acidity describe acidity characteristics, residual sugar measures the amount of sugar remaining after fermentation, chlorides represent chloride concentration, density reflects the combined influence of dissolved substances and alcohol, and alcohol measures alcohol concentration. Together, these variables provide a meaningful basis for comparing the chemical profiles of red and white wines.
+
+The selection also allows the analysis to investigate whether differences between the two wine groups extend across several related chemical measurements rather than examining each variable independently. The exploratory analysis and assumption diagnostics will be used to evaluate the suitability of these variables for MANOVA.
+
+**Hypotheses**
+
+Let $\boldsymbol{\mu}_R$ and $\boldsymbol{\mu}_W$ denote the population mean vectors of the six selected physicochemical variables for red and white wines, respectively.
+
+The null and alternative hypotheses are:
+
+$$H_0 : \boldsymbol{\mu}_R = \boldsymbol{\mu}_W$$
+
+The population mean vectors of the selected physicochemical variables are equal for red and white wines
+
+$$H_1 : \boldsymbol{\mu}_R \neq \boldsymbol{\mu}_W$$
+
+The population mean vectors of the selected physicochemical variables differ between red and white wines.
+
+The significance level is set at $\alpha = 0.05$. The null hypothesis will be rejected if the p-value of the selected multivariate test is less than $0.05$.
+
+
+## Prepare the MANOVA data
+
+```{r}
+manova_vars <- c(
+  "fixed acidity",
+  "volatile acidity",
+  "residual sugar",
+  "chlorides",
+  "density",
+  "alcohol"
+)
+
+manova_data <- wine_data %>%
+  select(color, all_of(manova_vars)) %>%
+  drop_na() %>%
+  mutate(
+    color = factor(color, levels = c("Red", "White"))
+  )
+
+dim(manova_data)
+table(manova_data$color)
+summary(manova_data)
+```
+
+The prepared dataset contains 6,497 observations 1,599 red wine observations and 4,898 white wine observations. It also has seven columns which are the categorical grouping variable and the six dependent variables. The dataset therefore retains all observations from the original combined data because no missing values are present in the selected variables.
+
+The sample sizes are unequal, with substantially more white wine observations than red wine observations. This imbalance should be considered when evaluating the MANOVA assumptions, particularly the homogeneity of covariance matrices.
+
+## Assess the MANOVA assumptions
+
+**A. Independence of observations**
+
+Independence means that the measurements from one observation should not determine the measurements from another observation. This assumption is primarily assessed from the sampling design and data collection process rather than through a statistical test.
+
+The combined dataset contains individual red and white wine records, with 1,599 red wines and 4,898 white wines. However, Part A identified exact duplicate records in the source data, including 240 duplicate red wine records and 937 duplicate white wine records. These repeated records mean that independence cannot be confirmed solely from the dataset. Identical measurements may represent genuinely different wine samples with the same recorded characteristics, or they may reflect repeated records.
+
+Therefore, independence is treated as a working assumption, but the repeated records and the unavailable sampling details limit the certainty with which it can be established.
+
+**B. Multivariate normality**
+
+```{r}
+wine_long <- manova_data %>%
+  pivot_longer(
+    cols = all_of(manova_vars),
+    names_to = "Variable",
+    values_to = "Value"
+  )
+
+ggplot(wine_long, aes(x = Value)) +
+  geom_histogram(bins = 30, color = "white") +
+  facet_wrap(~ Variable, scales = "free", ncol = 3) +
+  labs(
+    title = "Distributions of MANOVA Variables",
+    x = "Observed Value",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+
+mahal_data <- manova_data %>%
+  group_by(color) %>%
+  group_modify(~ {
+    X <- as.matrix(.x[, manova_vars, drop = FALSE])
+
+    distances <- mahalanobis(
+      X,
+      center = colMeans(X),
+      cov = cov(X)
+    )
+
+    tibble(
+      Mahalanobis_Distance = distances
+    )
+  }) %>%
+  ungroup() %>%
+  group_by(color) %>%
+  arrange(Mahalanobis_Distance, .by_group = TRUE) %>%
+  mutate(
+    Expected_Quantile = qchisq(
+      (row_number() - 0.5) / n(),
+      df = length(manova_vars)
+    )
+  ) %>%
+  ungroup()
+
+ggplot(
+  mahal_data,
+  aes(
+    x = Expected_Quantile,
+    y = Mahalanobis_Distance
+  )
+) +
+  geom_point(alpha = 0.4) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed"
+  ) +
+  facet_wrap(~ color) +
+  labs(
+    title = "Chi-Square Q-Q Plot for Multivariate Normality",
+    x = "Theoretical Chi-Square Quantiles",
+    y = "Squared Mahalanobis Distances"
+  ) +
+  theme_minimal()
+```
+
+Interpretation:
+The histograms show that some variables, particularly residual sugar, chlorides, and volatile acidity, have right-skewed distributions and unusually large observations. The Q–Q plots should be examined for departures from the theoretical chi-square reference pattern, particularly in the upper tails.
+
+**C. Multivariate outliers**
+
+```{r}
+outlier_cutoff <- qchisq(
+  0.999,
+  df = length(manova_vars)
+)
+
+manova_outliers <- mahal_data %>%
+  filter(
+    Mahalanobis_Distance > outlier_cutoff
+  )
+
+outlier_summary <- manova_outliers %>%
+  count(
+    color,
+    name = "Potential_Outliers"
+  )
+
+outlier_summary
+
+mahal_data %>%
+  group_by(color) %>%
+  summarise(
+    Observations = n(),
+    Potential_Outliers = sum(
+      Mahalanobis_Distance > outlier_cutoff
+    ),
+    Percentage = 100 * mean(
+      Mahalanobis_Distance > outlier_cutoff
+    ),
+    .groups = "drop"
+  )
+```
+
+Interpretation:
+The original compiled output identifies 53 potential multivariate outliers among red wines, representing approximately 3.31% of that group, and 110 among white wines, representing approximately 2.25%. Together, 163 observations, or approximately 2.51% of the dataset, exceed the screening threshold.
+
+**D. Homogeneity of covariance matrices**
+
+```{r}
+# Box's M test for equality of covariance matrices
+box_m_test <- function(data, group, variables) {
+
+  groups <- split(
+    data[, variables, drop = FALSE],
+    data[[group]]
+  )
+
+  k <- length(groups)
+  p <- length(variables)
+  N <- nrow(data)
+
+  group_n <- sapply(groups, nrow)
+  group_cov <- lapply(groups, cov)
+
+  pooled_cov <- Reduce(
+    "+",
+    Map(
+      function(S, n) (n - 1) * S,
+      group_cov,
+      group_n
+    )
+  ) / (N - k)
+
+  logdet <- function(S) {
+    determinant(
+      S,
+      logarithm = TRUE
+    )$modulus[1]
+  }
+
+  M <- (N - k) * logdet(pooled_cov) -
+    sum(
+      (group_n - 1) *
+        sapply(group_cov, logdet)
+    )
+
+  correction <- (
+    (2 * p^2 + 3 * p - 1) /
+      (6 * (p + 1) * (k - 1))
+  ) * (
+    sum(1 / (group_n - 1)) -
+      1 / (N - k)
+  )
+
+  chi_square <- (1 - correction) * M
+
+  degrees_freedom <- (
+    (k - 1) * p * (p + 1) / 2
+  )
+
+  p_value <- pchisq(
+    chi_square,
+    df = degrees_freedom,
+    lower.tail = FALSE
+  )
+
+  tibble(
+    Box_M = M,
+    Chi_Square = chi_square,
+    df = degrees_freedom,
+    p_value = p_value
+  )
+}
+
+# Run Box's M test
+box_m_result <- box_m_test(
+  manova_data,
+  "color",
+  manova_vars
+)
+
+box_m_result
+```
+
+The compiled output reports Box's $M$ statistic of approximately $7,479$, with a corrected chi-square statistic of approximately $7,469$ and $21$ degrees of freedom. R displays the $p$-value as zero because it is smaller than the available numerical precision; this does not mean that the true $p$-value is exactly zero. It should be reported as $p < .001$.
+
+Because the $p$-value is below $0.05$, the null hypothesis of equal covariance matrices is rejected. Therefore, the homogeneity of covariance matrices assumption is not supported.
+
+**E. Relationships among dependent variables**
+
+```{r}
+manova_cor <- cor(
+  manova_data[, manova_vars],
+  use = "complete.obs"
+)
+
+kable(
+  round(manova_cor, 3),
+  caption = "Correlation Matrix of Selected MANOVA Variables"
+)
+
+cor_long <- as.data.frame(
+  as.table(manova_cor)
+) %>%
+  rename(
+    Variable1 = Var1,
+    Variable2 = Var2,
+    Correlation = Freq
+  )
+
+ggplot(
+  cor_long,
+  aes(
+    x = Variable1,
+    y = Variable2,
+    fill = Correlation
+  )
+) +
+  geom_tile() +
+  geom_text(
+    aes(label = sprintf("%.2f", Correlation))
+  ) +
+  scale_fill_gradient2(
+    low = "blue",
+    mid = "white",
+    high = "red",
+    midpoint = 0
+  ) +
+  labs(
+    title = "Correlation Heatmap of MANOVA Variables",
+    x = NULL,
+    y = NULL,
+    fill = "Correlation"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1
+    )
+  )
+```
+
+Interpretation:
+The correlation matrix shows that the strongest relationship among the six variables is the negative correlation between density and alcohol ($r = -0.687$). Residual sugar and density have a moderate positive correlation ($r = 0.553$), while fixed acidity and density are also positively correlated ($r = 0.459$). Volatile acidity and chlorides have a moderate positive correlation ($r = 0.377$). These results suggest that the dependent variables share some relationships but are not completely redundant.
+
+## Conduct the MANOVA
+
+```{r}
+manova_model <- manova(
+  cbind(
+    `fixed acidity`,
+    `volatile acidity`,
+    `residual sugar`,
+    chlorides,
+    density,
+    alcohol
+  ) ~ color,
+  data = manova_data
+)
+
+manova_result <- summary(
+  manova_model,
+  test = "Pillai"
+)
+
+manova_result
+```
+
+## Multivariate effect size
+
+```{r}
+pillai_value <- manova_result$stats[
+  "color", "Pillai"
+]
+
+f_value <- manova_result$stats[
+  "color", "approx F"
+]
+
+df1 <- manova_result$stats[
+  "color", "num Df"
+]
+
+df2 <- manova_result$stats[
+  "color", "den Df"
+]
+
+partial_eta_squared <- (
+  f_value * df1
+) / (
+  f_value * df1 + df2
+)
+
+manova_effect_size <- tibble(
+  Pillai_Trace = pillai_value,
+  Approx_F = f_value,
+  Numerator_df = df1,
+  Denominator_df = df2,
+  Partial_Eta_Squared = partial_eta_squared
+)
+
+kable(
+  manova_effect_size,
+  digits = 3,
+  caption = "Multivariate Test and Approximate Effect-Size Summary"
+)
+```
+
+The approximate partial eta-squared value is $0.797$. This should be identified as an effect-size summary derived from the approximate $F$-statistic, rather than treated as an independent test result. Pillai's Trace remains the primary statistic used to test the multivariate hypothesis.
+
+Interpretation:
+
+At the $0.05$ significance level, the MANOVA result is statistically significant, $V = 0.797$, $F(6, 6490) = 4241.8$, $p < .001$. Therefore, the null hypothesis that red and white wines have equal population mean vectors for the six selected physicochemical variables is rejected.
+
+This result suggests that red and white wines differ significantly in their combined physicochemical characteristics. The result is multivariate, suggesting that the overall pattern of the six chemical measurements differs between the two groups, rather than establishing which individual variables account for the difference. The follow-up univariate ANOVAs are therefore used to identify which measurements differ significantly between red and white wines.
+
+## Follow-up univariate ANOVA and effect sizes
+
+```{r}
+anova_results <- lapply(manova_vars, function(v) {
+
+  model <- aov(
+    manova_data[[v]] ~ manova_data$color
+  )
+
+  anova_table <- summary(model)[[1]]
+
+  ss_between <- anova_table[1, "Sum Sq"]
+  ss_residual <- anova_table[2, "Sum Sq"]
+
+  tibble(
+    Variable = v,
+    F_value = anova_table[1, "F value"],
+    df1 = anova_table[1, "Df"],
+    df2 = anova_table[2, "Df"],
+    p_value = anova_table[1, "Pr(>F)"],
+    Eta_squared = ss_between /
+      (ss_between + ss_residual)
+  )
+})
+
+anova_results <- bind_rows(anova_results) %>%
+  mutate(
+    p_adjusted = p.adjust(
+      p_value,
+      method = "holm"
+    ),
+    Significance = if_else(
+      p_adjusted < 0.05,
+      "Significant",
+      "Not significant"
+    )
+  )
+
+kable(
+  anova_results %>%
+    mutate(
+      F_value = round(F_value, 3),
+      Eta_squared = round(Eta_squared, 3),
+      p_value = signif(p_value, 3),
+      p_adjusted = signif(p_adjusted, 3)
+    ),
+  caption = "Follow-up ANOVA Results and Effect Sizes"
+)
+```
+
+### Interpretation of follow-up analyses
+
+The follow-up ANOVAs suggests that all six selected physicochemical variables differ significantly between red and white wines after adjustment for multiple testing. However, the size of these differences varies considerably.
+
+Volatile acidity has the largest effect size ($\eta^2 = 0.426$), suggesting that approximately $42.6\%$ of the observed variation in volatile acidity is associated with wine color in this dataset. Chlorides ($\eta^2 = 0.263$) and fixed acidity ($\eta^2 = 0.237$) also show substantial group differences. Residual sugar ($\eta^2 = 0.122$) and density ($\eta^2 = 0.153$) show additional differences, whereas alcohol has a very small effect size ($\eta^2 = 0.001$).
+
+These results suggest that volatile acidity, chloride concentration, and fixed acidity are particularly useful for distinguishing the red and white wine groups in this dataset. Alcohol is statistically significant, but the effect size meaning the difference between the groups is comparatively small.
+
+## Compare the group means
+
+```{r}
+group_means <- manova_data %>%
+  group_by(color) %>%
+  summarise(
+    across(
+      all_of(manova_vars),
+      ~ mean(.x, na.rm = TRUE)
+    ),
+    .groups = "drop"
+  )
+
+kable(
+  group_means %>%
+    mutate(
+      across(
+        all_of(manova_vars),
+        ~ round(.x, 3)
+      )
+    ),
+  caption = "Mean Physicochemical Measurements by Wine Color"
+)
+```
+
+Interpretation:
+Red wines have higher mean fixed acidity, volatile acidity, and chloride concentration than white wines. Their mean density is also slightly higher. In contrast, white wines have substantially higher mean residual sugar and slightly higher mean alcohol concentration. Volatile acidity, chlorides, and fixed acidity show particularly strong differences between the groups, while alcohol exhibits a much smaller difference. The group means therefore help explain the multivariate result in terms of the actual chemical measurements.
+
+## Required Intepretation
+
+The results suggest that red and white wines are significantly different when their physicochemical characteristics are considered simultaneously. The MANOVA produced a Pillai's Trace of $0.797$, with an approximate $F(6, 6490) = 4241.8$ and a $p$-value below $0.001$. Since the $p$-value is below the $0.05$ significance level, the null hypothesis is rejected. This provides strong statistical evidence that the combined mean vectors of the six physicochemical characteristics differ between red and white wines.
+
+In terms of wine chemistry, the differences suggest that red and white wines have distinct physicochemical profiles. Red wines have higher average fixed acidity, volatile acidity, chlorides, and density, whereas white wines have higher average residual sugar and slightly higher alcohol content. Among the individual characteristics, volatile acidity shows the largest effect size ($\eta^2 = 0.426$), followed by chlorides ($\eta^2 = 0.263$) and fixed acidity ($\eta^2 = 0.237$). These findings suggest that acidity-related properties and chloride concentration contribute substantially to the differences between the two wine groups. Although alcohol content is also statistically significant after the Holm adjustment, its effect size is very small ($\eta^2 = 0.001$).
+
+Overall, the findings demonstrate that wine color is associated with meaningful differences in several physicochemical characteristics. Rather than differing in only one measurement, red and white wines exhibit distinct combinations of acidity, sugar content, chloride concentration, density, and alcohol content.
+
+
+# Part C: Principal Component Analysis (PCA)
+
+## Examine the Correlation Structure
+
+```{r}
+pca_data <- wine_data %>%
+  select(all_of(physicochemical_vars)) %>%
+  drop_na()
+
+pca_cor_matrix <- cor(pca_data)
+
+kable(
+  round(pca_cor_matrix, 3),
+  caption = "Correlation Matrix of the 11 Physicochemical Variables"
+)
+```
+
+Interpretation:
+The correlation matrix shows that several physicochemical variables have meaningful relationships with one another. The strongest positive correlation is between free sulfur dioxide and total sulfur dioxide ($r = 0.721$), suggesting that wines with higher free sulfur dioxide concentrations generally also have higher total sulfur dioxide concentrations. A strong negative correlation is observed between density and alcohol ($r = -0.687$), this suggests that wines with higher alcohol content tend to have lower density. Residual sugar also has positive relationships with density ($r = 0.553$) and total sulfur dioxide ($r = 0.495$).
+
+These relationships suggest that some physicochemical measurements have some overlap in the information. Therefore, reducing the original eleven variables into a smaller number of principal components is reasonable. PCA can summarize these relationships while retaining as much of the original variability as possible.
+
+
+## Standardize the Variables
+
+The physicochemical variables are measured using different units and scales. For example, alcohol is expressed as a percentage, density has values close to 1, and sulfur dioxide concentrations have considerably larger numerical values.
+
+If PCA were performed using the original measurements, variables with larger numerical variances could disproportionately influence the resulting components. Therefore, standardization is necessary to place all variables on a comparable scale.
+
+Each variable will be standardized using:
+
+$$Z_{ij} = \frac{X_{ij} - \bar{X}_j}{s_j}$$
+
+Where:
+
+* $X_{ij}$ is the original observation.
+* $\bar{X}_j$ is the mean of variable $j$.
+* $s_j$ is the standard deviation of variable $j$.
+* $Z_{ij}$ is the standardized observation.
+
+After standardization, each variable has a mean of approximately zero and a standard deviation of one.
+
+```{r}
+pca_scaled <- scale(pca_data)
+
+standardized_means <- colMeans(pca_scaled)
+
+standardized_sd <- apply(pca_scaled, 2, sd)
+
+standardization_check <- tibble(
+  Variable = names(standardized_means),
+  Mean = round(standardized_means, 3),
+  Standard_Deviation = round(standardized_sd, 3)
+)
+
+kable(
+  standardization_check,
+  caption = "Standardization Check of the Physicochemical Variables"
+)
+```
+
+Interpretation:
+The standardization results should show that the mean of every variable is approximately zero and its standard deviation is one. This confirms that all eleven physicochemical measurements have been placed on a comparable scale. Standardization ensures that PCA is based on the correlation structure of the variables rather than differences in their original measurement units.
+
+
+## Determine the Number of Components
+
+```{r}
+pca_result <- prcomp(
+  pca_scaled,
+  center = FALSE,
+  scale. = FALSE
+)
+
+eigenvalues <- pca_result$sdev^2
+
+variance_explained <- eigenvalues / sum(eigenvalues)
+
+cumulative_variance <- cumsum(variance_explained)
+
+pca_summary <- tibble(
+  Component = paste0("PC", seq_along(eigenvalues)),
+  Eigenvalue = eigenvalues,
+  Proportion_of_Variance = variance_explained,
+  Cumulative_Variance = cumulative_variance
+)
+
+kable(
+  pca_summary %>%
+    mutate(
+      across(
+        where(is.numeric),
+        ~ round(.x, 3)
+      )
+    ),
+  caption = "Eigenvalues and Explained Variance of Principal Components"
+)
+```
+
+Interpretation:
+The first three principal components have eigenvalues greater than one, indicating that each explains more variance than an individual standardized original variable. Together, they explain approximately 64.360\% of the total variability in the eleven physicochemical measurements.
+
+PC1 accounts for approximately 27.541\% of the variance, PC2 explains 22.671\%, and PC3 contributes another 14.148\%. After the third component, the remaining components each contribute progressively smaller proportions of the total variance.
+
+The eigenvalue results therefore suggest that retaining three principal components may provide a reasonable reduction in dimensionality. However, this decision will also be evaluated using the scree plot and parallel analysis.
+
+**Scree Plot**
+
+```{r}
+scree_data <- tibble(
+  Component = seq_along(eigenvalues),
+  Eigenvalue = eigenvalues
+)
+
+ggplot(
+  scree_data,
+  aes(x = Component, y = Eigenvalue)
+) +
+  geom_line() +
+  geom_point(size = 2) +
+  geom_hline(
+    yintercept = 1,
+    linetype = "dashed"
+  ) +
+  scale_x_continuous(
+    breaks = seq_along(eigenvalues)
+  ) +
+  labs(
+    title = "Scree Plot of Principal Components",
+    x = "Principal Component",
+    y = "Eigenvalue"
+  ) +
+  theme_minimal()
+```
+
+Interpretation:
+The scree plot shows a noticeable decrease in eigenvalues across the first three principal components. The eigenvalues decline from approximately 3.03 for PC1 to 2.49 for PC2 and 1.56 for PC3. After PC3, the curve begins to flatten, indicating that the remaining components contribute considerably less to the total variability in the dataset. The dashed horizontal line represents an eigenvalue of 1, and only the first three components exceed this threshold. The apparent elbow after PC3 therefore suggests that retaining three principal components is appropriate, as they capture the most substantial sources of variation among the eleven physicochemical variables.
+
+**Parallel Analysis**
+
+```{r}
+set.seed(123)
+
+psych::fa.parallel(
+  pca_scaled,
+  fa = "pc",
+  n.iter = 100,
+  main = "Parallel Analysis for Principal Component Analysis"
+)
+```
+
+Interpretation:
+The parallel analysis recommends retaining three principal components. This is suggested by the first three observed eigenvalues, represented by the blue line, exceeding the corresponding eigenvalues generated from random data. The fourth observed eigenvalue falls below the simulated reference values, suggesting that the fourth component does not explain substantially more variance than would be expected by chance. Therefore, parallel analysis supports retaining three components. This is in line with the scree plot, providing additional evidence that three components are sufficient to summarize the major patterns of variation in the physicochemical measurements.
+
+
+## Report PCA Results
+
+```{r}
+pca_loadings <- pca_result$rotation %*%
+  diag(pca_result$sdev)
+
+rownames(pca_loadings) <- colnames(pca_scaled)
+colnames(pca_loadings) <- paste0(
+  "PC",
+  seq_len(ncol(pca_loadings))
+)
+
+loading_table <- as.data.frame(
+  pca_loadings[, 1:3]
+) %>%
+  rownames_to_column("Variable")
+
+kable(
+  loading_table %>%
+    mutate(
+      across(
+        starts_with("PC"),
+        ~ round(.x, 3)
+      )
+    ),
+  caption = "Component Loadings for the First Three Principal Components"
+)
+```
+
+Interpretation:
+The component loadings suggests how strongly each original physicochemical variable is associated with a principal component.
+
+For PC1, free sulfur dioxide and total sulfur dioxide have particularly strong positive loadings, while volatile acidity, chlorides, and sulphates have substantial loadings in the opposite direction. Residual sugar also contributes positively. This suggests that PC1 primarily captures variation associated with sulfur dioxide concentrations and related chemical characteristics.
+
+For PC2, density has the strongest positive loading, while alcohol has a strong negative loading. Fixed acidity, residual sugar, and chlorides also contribute positively. This component therefore appears to represent a density and alcohol-related dimension of wine composition.
+
+For PC3, citric acid and fixed acidity have substantial negative loadings, while pH has a substantial positive loading. This component appears to capture another dimension of acidity-related variation, particularly the relationship between acid composition and pH.
+
+
+## Visualize the PCA
+
+```{r}
+loading_plot_data <- as.data.frame(
+  pca_loadings[, 1:2]
+) %>%
+  rownames_to_column("Variable")
+
+ggplot(
+  loading_plot_data,
+  aes(x = PC1, y = PC2, label = Variable)
+) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_point(size = 2) +
+  geom_text(
+    nudge_y = 0.025,
+    check_overlap = TRUE
+  ) +
+  labs(
+    title = "PCA Loading Plot",
+    x = "PC1",
+    y = "PC2"
+  ) +
+  theme_minimal()
+```
+
+Interpretation:
+The loading plot illustrates how the eleven physicochemical variables contribute to the first two principal components. Variables positioned in similar directions suggest positive relationships, while variables positioned in opposite directions suggest negative relationships. Variables farther from the origin have stronger contributions to the displayed components.
+
+Along PC1, free sulfur dioxide, citric acid, and residual sugar are positioned on the positive side, whereas volatile acidity, fixed acidity, and sulphates are positioned on the negative side. This suggests that PC1 captures a contrast between sulfur dioxide and certain other chemical characteristics of wine.
+
+Along PC2, alcohol and pH are positioned on the positive side, while density, residual sugar, and fixed acidity are positioned on the negative side. This highlights the contrasting relationship between alcohol and density, which is consistent with the negative correlation observed between these two variables in the correlation matrix.
+
+Overall, the loading plot provides a visual representation of the relationships among the physicochemical measurements and supports the interpretation of PC1 as a chemical composition dimension and PC2 as a density and alcohol-related dimension.
+
+
+## Interpretation of Principal Components
+
+Principal Component 1 (PC1): Sulfur Dioxide and Chemical Composition
+PC1 explains approximately 27.541% of the total variance. Total sulfur dioxide and free sulfur dioxide have the strongest positive loadings, while volatile acidity, chlorides, and sulphates have substantial loadings in the opposite direction. Residual sugar also contributes positively to this component. This pattern suggest that PC1 primarily captures variation associated with sulfur dioxide concentrations and other chemical characteristics of the wines. Therefore, PC1 can be described as Sulfur Dioxide and Chemical Composition.
+
+Principal Component 2 (PC2): Density and Alcohol Composition
+PC2 explains approximately 22.671% of the total variance. Density has the strongest loading in one direction, while alcohol has a substantial loading in the opposite direction. Other variables, including fixed acidity, residual sugar, and chlorides, also contribute to this component. This pattern suggest that PC2 represents a dimension of wine composition characterized particularly by the contrasting relationship between density and alcohol content. Wines with higher scores in one direction of this component tend to have higher density and lower alcohol content, while wines in the opposite direction tend to exhibit the reverse pattern. Therefore, PC2 can be described as Density and Alcohol Composition.
+
+Principal Component 3 (PC3): Acidity and pH Characteristics
+PC3 explains approximately 14.148% of the total variance. Citric acid and fixed acidity have substantial loadings in one direction, while pH has a substantial loading in the opposite direction. These relationships suggest that PC3 captures variation associated with the acidity characteristics of the wines, particularly the relationship between acid composition and pH. Therefore, PC3 can be described as Acidity and pH Characteristics.
+
+## Required Interpretation
+
+**How many components are sufficient to summarize the physicochemical characteristics of the wines, and how much information is retained?**
+
+The results of the analysis suggest that three principal components would be sufficient to provide a reasonable summary of the eleven physicochemical variables. These components collectively explain approximately 64.360% of the total variability in the dataset. Specifically, PC1 accounts for 27.541%, PC2 explains 22.671%, and PC3 contributes 14.148% of the total variance.
+
+The decision to retain three components is supported by the eigenvalue criterion, the scree plot, and parallel analysis. The first three components have eigenvalues greater than one, the scree plot shows an elbow after PC3, and parallel analysis independently recommends retaining three components.
+
+In terms of wine characteristics, PC1 primarily represents sulfur dioxide concentrations and other aspects of chemical composition. PC2 describes the relationship between density and alcohol content, while PC3 captures acidity-related characteristics involving fixed acidity, citric acid, and pH. These components summarize different dimensions of variation among the physicochemical measurements.
+
+By reducing the original eleven variables to three principal components, approximately 64.360% of the total information is retained, while the remaining 35.640% of variability is not captured by these components. This represents a substantial reduction in dimensionality while preserving a considerable proportion of the information contained in the original measurements.
+
+
+
+# Part D – Exploratory Factor Analysis (EFA)
+
+## Assess Factorability
+
+**Correlation Matrix**
+
+```{r}
+efa_data <- wine_data %>%
+  select(all_of(physicochemical_vars)) %>%
+  drop_na()
+
+efa_cor_matrix <- cor(efa_data)
+
+kable(
+  round(efa_cor_matrix, 3),
+  caption = "Correlation Matrix of the 11 Physicochemical Variables for EFA"
+)
+```
+
+Interpretation:
+The correlation matrix shows that several physicochemical variables have meaningful relationships with one another. The strongest positive correlation is between free sulfur dioxide and total sulfur dioxide ($r = 0.721$), suggesting that wines with higher free sulfur dioxide concentrations generally have higher total sulfur dioxide concentrations. A strong negative correlation is observed between density and alcohol ($r = -0.687$), suggesting that wines with higher alcohol content tend to have lower density. Residual sugar also has a moderate positive relationship with density ($r = 0.553$) and total sulfur dioxide ($r = 0.495$).
+
+Noting this, not all variables are strongly correlated. Some relationships are relatively weak, suggesting that the physicochemical measurements do not all share the same degree of common variation. Overall, the correlation matrix reveals several groups of related variables, providing some evidence of shared underlying characteristics that can be investigated through Exploratory Factor Analysis.
+
+**Kaiser-Meyer-Olkin (KMO) Measure**
+
+```{r}
+kmo_result <- psych::KMO(efa_cor_matrix)
+
+kmo_result
+```
+
+Interpretation:
+The overall Kaiser-Meyer-Olkin (KMO) measure is $\mathbf{0.41}$, which falls below the commonly accepted minimum threshold of $0.50$. This suggests that the dataset has inadequate overall sampling adequacy for factor analysis. In other words, the observed correlations among the physicochemical variables are not sufficiently explained by common underlying factors relative to their partial correlations.
+
+The individual Measures of Sampling Adequacy (MSA) also reveal concerns. Fixed acidity ($0.28$), residual sugar ($0.29$), density ($0.30$), pH ($0.21$), and alcohol ($0.27$) have values below $0.50$, indicating that these variables are particularly poorly suited to the factor analysis. Although volatile acidity ($0.61$), citric acid ($0.62$), chlorides ($0.73$), free sulfur dioxide ($0.75$), total sulfur dioxide ($0.72$), and sulphates ($0.56$) have values above $0.50$, the overall KMO remains inadequate.
+
+Therefore, the KMO results suggest that the eleven-variable dataset does not meet the recommended level of factorability. Any factors extracted from the complete dataset should consequently be interpreted with caution.
+
+**Bartlett's Test of Sphericity**
+
+The hypotheses are:
+
+$$H_0: \text{The correlation matrix is an identity matrix.}$$
+
+$$H_1: \text{The correlation matrix is not an identity matrix.}$$
+```{r}
+bartlett_result <- psych::cortest.bartlett(
+  efa_cor_matrix,
+  n = nrow(efa_data)
+)
+
+bartlett_result
+```
+
+Interpretation:
+Bartlett's test of sphericity produced a chi-square statistic of $\mathbf{37,094.62}$, with $55$ degrees of freedom and a p-value below $0.001$. Since the p-value is smaller than the $0.05$ significance level, the null hypothesis is rejected.
+
+This suggests that the correlation matrix is significantly different from an identity matrix. Therefore, statistically significant relationships exist among the eleven physicochemical variables, suggesting that some shared patterns of variation may be present.
+
+However, Bartlett's test alone does not establish that the data are suitable for factor analysis. This result must be considered alongside the KMO measure, which implies inadequate  sampling.
+
+**Overall Interpretation**
+
+The factorability assessment produces mixed results. The correlation matrix identifies several meaningful relationships among the physicochemical variables, and Bartlett's test confirms that the correlation matrix is significantly different from an identity matrix ($\chi^2 = 37,094.62, df = 55, p < 0.001$). However, the overall KMO measure of $0.41$ falls below the recommended minimum of $0.50$, indicating inadequate sampling adequacy. Several individual variables also have MSA values below $0.50$.
+
+Consequently, although the correlation matrix and Bartlett's test suggest that relationships exist among the variables, the low KMO value suggests that the dataset is not ideally suited for Exploratory Factor Analysis in its current form. The analysis may still be continued for exploratory purposes, as required by the assessment, but the resulting factors and their interpretations must be treated cautiously.
+
+## Determine the Number of Factors
+
+**Parallel Analysis**
+
+```{r}
+set.seed(123)
+
+efa_parallel <- psych::fa.parallel(
+  efa_data,
+  fa = "fa",
+  fm = "minres",
+  n.iter = 100,
+  main = "Parallel Analysis for Exploratory Factor Analysis"
+)
+
+efa_parallel$nfact
+```
+
+Interpretation:
+The parallel analysis recommends retaining four factors for the Exploratory Factor Analysis. This is suggested by the first four observed eigenvalues, represented by the blue line, exceeding the corresponding eigenvalues generated from random data. Beginning with the fifth factor, the observed eigenvalues no longer exceed the simulated reference values, suggesting that additional factors do not explain substantially more common variance than would be expected by chance.
+
+The results suggest that four underlying factors provide a reasonable representation of the shared relationships among the eleven physicochemical variables. Therefore, four factors will be retained for the subsequent EFA using Minimum Residual (MINRES) extraction and Oblimin rotation.
+
+
+**Eigenvalues**
+
+```{r}
+efa_eigenvalues <- eigen(
+  efa_cor_matrix,
+  only.values = TRUE
+)$values
+
+efa_eigen_table <- tibble(
+  Factor = paste0("Factor ", seq_along(efa_eigenvalues)),
+  Eigenvalue = efa_eigenvalues
+)
+
+kable(
+  efa_eigen_table %>%
+    mutate(Eigenvalue = round(Eigenvalue, 3)),
+  caption = "Eigenvalues of the Physicochemical Variables"
+)
+```
+
+Interpretation:
+The eigenvalue results show that the first three factors have eigenvalues greater than 1. Specifically, Factor 1 has an eigenvalue of $3.030$, Factor 2 has an eigenvalue of $2.494$, and Factor 3 has an eigenvalue of $1.556$. These values suggest that the first three factors each explain more variance than an individual standardized variable. Factor 4 has an eigenvalue of $0.971$, which falls slightly below the recommended threshold of $1$, while all subsequent factors have considerably smaller eigenvalues.
+
+Based on the Kaiser criterion, which recommends retaining factors with eigenvalues greater than $1$, three factors would be retained. However, this criterion will be considered alongside the scree plot and parallel analysis before making the final factor-retention decision.
+
+**Scree Plot**
+
+```{r}
+efa_scree_data <- tibble(
+  Factor = seq_along(efa_eigenvalues),
+  Eigenvalue = efa_eigenvalues
+)
+
+ggplot(
+  efa_scree_data,
+  aes(x = Factor, y = Eigenvalue)
+) +
+  geom_line() +
+  geom_point(size = 2) +
+  scale_x_continuous(
+    breaks = seq_along(efa_eigenvalues)
+  ) +
+  labs(
+    title = "Scree Plot for Exploratory Factor Analysis",
+    x = "Factor Number",
+    y = "Eigenvalue"
+  ) +
+  theme_minimal()
+```
+
+Interpretation:
+The scree plot shows a substantial decline in eigenvalues across the first three factors, followed by a more gradual decrease in the subsequent factors. The curve begins to flatten around the fourth factor, suggesting that additional factors contribute progressively less to explaining the variation in the dataset.
+
+The plot therefore suggests that the first three or four factors capture the more substantial patterns of variation among the physicochemical variables. This provides visual support for a relatively small factor solution, although the exact number of factors should also be determined using parallel analysis and the interpretability of the extracted factors.
+
+**Theoretical Interpretability**
+
+The four-factor solution will be examined to determine whether the variables associated with each factor represent meaningful dimensions of wine physicochemical characteristics. Factors should have identifiable groups of variables with substantial loadings so that each can be assigned a descriptive name. The final interpretation will be based on the actual factor-loading results in D.5.
+
+**Final Factor-Retention Decision**
+
+Based on the parallel analysis, four factors are recommended for retention. The eigenvalue criterion and scree plot provide additional evidence, while theoretical interpretability will be evaluated after the factors have been extracted. Therefore, four factors will be retained for the subsequent Exploratory Factor Analysis, with the limitation that the overall KMO measure of 0.41 suggests inadequate sampling adequacy.
+
+
+## Select an extraction method
+
+For this analysis, the Minimum Residual (MINRES) extraction method will be employed.
+
+MINRES is an extraction method designed to reproduce the correlations among observed variables using a smaller number of common factors. It focuses on the shared variance among the variables rather than attempting to explain all their total variance. This method is appropriate for the exploratory objective of identifying possible underlying dimensions of wine physicochemical characteristics. However, because the KMO results suggest inadequate overall sampling adequacy, the extracted factor solution should be interpreted cautiously.
+
+
+## Select a Rotation Method
+
+For this analysis, the Oblimin rotation method will be employed. It is an oblique rotation method that allows the extracted factors to be correlated.
+
+This is appropriate because the physicochemical characteristics of wine may share underlying relationships. For example, acidity-related measurements, density, and alcohol content may not represent completely independent dimensions of wine composition. Allowing the factors to correlate can provide a more realistic representation of the relationships among the underlying characteristics and may produce a more interpretable factor structure.
+
+
+# Examine factor loadings
+
+**Perform Exploratory Factor Analysis**
+
+```{r}
+n_factors <- efa_parallel$nfact
+
+efa_result <- psych::fa(
+  efa_data,
+  nfactors = n_factors,
+  rotate = "oblimin",
+  fm = "minres"
+)
+
+print(
+  efa_result,
+  digits = 3,
+  cutoff = 0.30,
+  sort = TRUE
+)
+```
+
+
+**Factor Loadings**
+
+```{r}
+loading_matrix <- as.matrix(
+  efa_result$loadings
+)
+
+loading_diagnostics <- tibble(
+  Variable = rownames(loading_matrix),
+  Strong_Loadings = apply(
+    abs(loading_matrix) >= 0.40,
+    1,
+    sum
+  ),
+  Cross_Loadings = apply(
+    abs(loading_matrix) >= 0.30,
+    1,
+    sum
+  ),
+  Maximum_Absolute_Loading = apply(
+    abs(loading_matrix),
+    1,
+    max
+  )
+) %>%
+  mutate(
+    Interpretation = case_when(
+      Cross_Loadings >= 2 ~ "Potential cross-loading",
+      Maximum_Absolute_Loading < 0.30 ~ "Weak loading",
+      Maximum_Absolute_Loading >= 0.40 ~ "Strong loading",
+      TRUE ~ "Moderate loading"
+    )
+  )
+
+kable(
+  loading_diagnostics %>%
+    mutate(
+      Maximum_Absolute_Loading =
+        round(Maximum_Absolute_Loading, 3)
+    ),
+  caption = "Loading Strength and Cross-Loading Assessment"
+)
+```
+
+Interpretation:
+The loading diagnostics show that citric acid, chlorides, free sulfur dioxide, total sulfur dioxide, density, sulphates, and alcohol have strong loadings on at least one factor. In contrast, fixed acidity, volatile acidity, residual sugar, and pH show potential cross-loadings, meaning they are associated with more than one factor.
+
+The strongest loadings include total sulfur dioxide ($0.843$), free sulfur dioxide ($0.784$), citric acid ($0.735$), and sulphates ($0.661$). Density also has a loading of $1.003$, although this value requires caution because it is greater than $1$. The cross-loadings suggest that some physicochemical characteristics are not explained by only one underlying factor. In particular, fixed acidity and residual sugar have associations with multiple factors, making their interpretation less straightforward.
+
+**Communalities and Uniqueness**
+
+```{r}
+efa_communality <- tibble(
+  Variable = names(efa_result$communality),
+  Communality = as.numeric(
+    efa_result$communality
+  ),
+  Uniqueness = as.numeric(
+    efa_result$uniqueness
+  )
+)
+
+kable(
+  efa_communality %>%
+    mutate(
+      across(
+        where(is.numeric),
+        ~ round(.x, 3)
+      )
+    ),
+  caption = "Communalities and Uniqueness of the Physicochemical Variables"
+)
+```
+
+Interpretation:
+The communalities suggest how much of each variable's variance is explained by the four extracted factors. Total sulfur dioxide has the highest reasonable communality at $0.802$, followed by fixed acidity ($0.670$), residual sugar ($0.608$), free sulfur dioxide ($0.586$), and citric acid ($0.567$). These variables are relatively well represented by the extracted factors.
+
+On the other hand, pH has the lowest communality ($0.352$), followed by chlorides ($0.401$), indicating that a larger proportion of their variance remains unexplained by the factor solution. Density has a communality of $1.041$ and a negative uniqueness of $-0.041$. This is an inadmissible result known as a Heywood case, suggesting that the four-factor model may not be estimating density appropriately. Therefore, the density result should not be interpreted as evidence that the factors explain more than $100\%$ of its variance.
+
+**Factor Correlations**
+
+```{r}
+kable(
+  round(efa_result$Phi, 3),
+  caption = "Correlation Matrix of the Four Extracted Factors"
+)
+```
+
+
+**Factor Diagram**
+
+```{r}
+psych::fa.diagram(
+  efa_result,
+  main = "Exploratory Factor Analysis of Wine Physicochemical Variables"
+)
+```
+
+Interpretation for Factor Correlations and Diagram:
+
+The correlation matrix and path diagram of the four extracted factors (MR1, MR2, MR3, and MR4) illustrate the relationships and underlying structure among the variables:
+
+* **Factor MR4** is primarily defined by density ($1$), residual sugar ($0.6$), and alcohol ($-0.7$), capturing sugar and body-related properties of the wine.
+* **Factor MR2** is heavily loaded by sulfur dioxide concentrations ($0.8$ and $0.8$) and volatile acidity ($-0.4$), representing sulfur and acidity dimensions. It also exhibits a moderate negative correlation ($r = -0.515$) with MR1.
+* **Factor MR3** is associated with citric acid ($0.7$), fixed acidity ($0.6$), and pH ($-0.5$), reflecting the fixed acid and pH profile.
+* **Factor MR1** is characterized by sulphates ($0.7$) and chlorides ($0.5$), representing mineral and salt components.
+
+Overall, the factor correlations and loadings show that the four extracted factors capture distinct yet somewhat interrelated dimensions of the wine's physicochemical characteristics, with a moderate inverse relationship observed between MR2 and MR1 ($r = -0.515$).
+
+
+
+## Interpret the Factors
+
+The four extracted factors represent different dimensions of the wine's physicochemical characteristics. Based on the factor loading matrix and the correlation matrix, the factors can be interpreted as follows:
+
+* **Factor MR4 - Density, Sugar, and Alcohol**: Factor MR4 is primarily defined by density ($1.003$), alcohol ($-0.659$), and residual sugar ($0.562$). The positive loading of density and residual sugar, together with the negative loading of alcohol, suggests an underlying dimension associated with the relationship between sugar concentration, density, and alcohol content. However, residual sugar also loads on MR2 ($0.301$) and MR1 ($-0.361$), indicating that it is not exclusively associated with MR4. Additionally, the density loading greater than $1$ and its negative uniqueness suggest a Heywood case, so this factor must be interpreted cautiously.
+
+* **Factor MR2 - Sulfur Dioxide and Acidity**: Factor MR2 is strongly associated with total sulfur dioxide ($0.843$) and free sulfur dioxide ($0.784$). These two variables have the strongest positive loadings on this factor, suggesting that it primarily represents sulfur dioxide concentrations. Volatile acidity also has a negative loading ($-0.400$), although it shows an additional loading on MR3 ($-0.349$), indicating a possible cross-loading. Furthermore, MR2 has a moderate negative correlation with MR1 ($r = -0.515$), suggesting an inverse relationship between these two factors.
+
+* **Factor MR3 - Acidity Profile**: Factor MR3 is primarily associated with citric acid ($0.735$), fixed acidity ($0.558$), and pH ($-0.488$). The positive loadings of citric acid and fixed acidity, together with the negative loading of pH, suggest that this factor represents the acidity profile of the wine. However, fixed acidity also has a negative loading on MR2 ($-0.457$), indicating a cross-loading that should be considered when interpreting this factor.
+
+* **Factor MR1 - Sulphates and Chlorides**: Factor MR1 is primarily characterized by sulphates ($0.661$) and chlorides ($0.484$), both of which have positive loadings. This suggests that the factor represents a dimension associated with sulphate and chloride concentrations in wine. These variables have relatively clear associations with MR1 compared with the variables that exhibit cross-loadings on other factors.
+
+## Required Interpretation
+
+The factor analysis revealed four underlying dimensions of wine physicochemical characteristics. MR4 (Density, Sugar, and Alcohol) is primarily associated with density, residual sugar, and alcohol, reflecting their relationships with the wine's composition. MR2 (Sulfur Dioxide) is characterized by strong positive loadings from total sulfur dioxide and free sulfur dioxide, representing sulfur dioxide concentrations. MR3 (Acidity Profile) is defined by citric acid and fixed acidity, together with a negative loading from pH, reflecting the wine's acidity characteristics. Finally, MR1 (Sulphates and Chlorides) is associated with sulphates and chlorides, representing these chemical components. Overall, these four factors summarize the relationships among the 11 physicochemical variables.
+
+
+
+# Part E – Integrated Interpretation
+
+## MANOVA: What distinguishes red and white wines?
+
+The MANOVA results suggests that red and white Vinho Verde wines differ significantly in their combined physicochemical characteristics. The analysis produced a Pillai's Trace value of $0.797$, with an approximate value of $F(6, 6490) = 4241.8$ with a p-value below $0.001$. Since the p-value is below the $0.05$ significance level, the null hypothesis of equal population mean vectors is rejected. This provides strong statistical evidence that the six selected physicochemical measurements collectively differ between red and white wines.
+
+The follow-up ANOVAs show that all six variables remain statistically significant after Holm adjustment, although their effect sizes differ. Volatile acidity has the largest effect size ($\eta^2 = 0.426$), followed by chlorides ($\eta^2 = 0.263$) and fixed acidity ($\eta^2 = 0.237$). Comparing group means, red wines have higher fixed acidity ($8.320$), volatile acidity ($0.528$), chlorides ($0.087$), and density ($0.997$). White wines have higher residual sugar ($6.391$) and slightly higher alcohol content ($10.514$). These findings suggest that acidity-related characteristics and chloride concentration are particularly important in distinguishing the two wine types, whereas the difference in alcohol content is statistically significant but comparatively small ($\eta^2 = 0.001$).
+
+
+## PCA: What are the major dimensions of variation among the physicochemical measurements?
+
+The PCA reduced the 11 original physicochemical variables into 3 principal components, which addressed about $64.360\%$ of the total variability. PC1 accounts for $27.541\%$, PC2 accounts for $22.671\%$, and PC3 account for $14.148\%$. These components summarize different patterns of variation among the chemical measurements.
+
+PC1, described as Sulfur Dioxide and Chemical Composition, is primarily associated with total and free sulfur dioxide, together with other chemical characteristics such as volatile acidity, chlorides, and sulphates. PC2, described as Density and Alcohol Composition, captures the contrasting relationship between density and alcohol content, with residual sugar and other measurements also contributing. PC3, described as Acidity and pH Characteristics, represents variation associated with fixed acidity, citric acid, and pH.
+
+The results suggest that the physicochemical characteristics of Vinho Verde wines can be summarized through three major dimensions while retaining approximately $64.360\%$ of the original variability. This demonstrates the usefulness of PCA in reducing the number of measurements while preserving a substantial amount of information.
+
+
+## EFA: What latent factors appear to explain the relationships among the variables?
+
+* MR4 -- Density, Sugar, and Alcohol: This factor is primarily associated with density ($1.003$), residual sugar ($0.562$), and alcohol ($-0.659$). It represents the relationship between sugar concentration, density, and alcohol content. However, the density loading exceeds $1$, and its negative uniqueness suggests a Heywood case, so this factor requires particular caution.
+
+* MR2 -- Sulfur Dioxide: This factor is strongly associated with total sulfur dioxide ($0.843$) and free sulfur dioxide ($0.784$). It represents the sulfur dioxide dimension of wine composition. Volatile acidity also has a negative loading ($-0.400$), indicating a possible additional relationship.
+
+* MR3 -- Acidity Profile: This factor is associated with citric acid ($0.735$), fixed acidity ($0.558$), and pH ($-0.488$). It represents the relationship between acid composition and pH.
+
+* MR1 -- Sulphates and Chlorides: This factor is primarily characterized by sulphates ($0.661$) and chlorides ($0.484$), representing another dimension of chemical composition related to these measurements.
+
+The four factors account for approximately $58.2\%$ of the standardized variance according to the reported EFA output. However, the factorability assessment produced an overall KMO value of $0.41$, which is below the recommended minimum of $0.50$. The model also reported a high RMSEA of $0.280$ and a low Tucker-Lewis Index of $0.242$, suggesting substantial concerns about overall model fit. Therefore, although the four factors provide possible interpretations of the relationships among the variables, they should be considered exploratory rather than a well-established latent structure.
+
+## Comparison of PCA and EFA
+
+PCA and EFA both identified patterns among the 11 physicochemical variables, differing in their respective objectives and results. PCA summarizes the total variability of the measurements into principal components, whereas EFA attempts to explain the correlations among the variables through underlying common factors. Consequently, PCA retained 3 components explaining $64.360\%$ of the total variance, while parallel analysis recommended four factors for EFA.
+
+Despite these differences, several variables appear important in both analyses. Total and free sulfur dioxide are prominent in PC1 and strongly define EFA factor MR2. Density and alcohol contribute substantially to PC2 and are also central to MR4, together with residual sugar. Similarly, fixed acidity, citric acid, and pH contribute to PC3 and are associated with MR3. Chlorides and sulphates also contribute to the PCA structure and form the main variables associated with MR1 in EFA.
+
+These similarities suggest that both methods identify recurring relationships involving sulfur dioxide concentrations, density and alcohol content, acidity, and mineral-related chemical characteristics. However, PCA combines the overall variation into broader components, while EFA separates the shared relationships into more specific latent factors. The EFA results require greater caution because of the low KMO value, cross-loadings, and the Heywood case involving density.
+
+## Substantive Interpretation: What do the findings tell us about the physicochemical characteristics of Vinho Verde wines?
+
+Altogether, the findings show that Vinho Verde wines exhibits interconnected physicochemical characteristics involving acidity, sugar concentration, sulfur dioxide levels, density, alcohol content, and mineral components. The MANOVA results establish that red and white wines have significantly different chemical profiles, particularly in volatile acidity, fixed acidity, and chloride concentration. PCA further demonstrates that these measurements can be organized into broader dimensions of variation involving sulfur dioxide and chemical composition, density and alcohol, and acidity-related characteristics.
+
+## Limitations of the Analysis
+
+* First, the dataset is observational, meaning that the analyses identify associations and differences rather than establish causal relationships between wine color and physicochemical characteristics.
+
+* Second, the sample sizes are imbalanced, with 1,599 red wine observations compared with 4,898 white wine observations. This imbalance may affect statistical comparisons and makes the MANOVA covariance assumption particularly important.
+
+* Third, the dataset contains potential outliers and unusual observations that may influence the correlation structure, multivariate tests, and dimensionality-reduction results.
+
+* Fourth, the EFA has limitations in factorability and model fit.
+
+* Finally, PCA and EFA summarize physicochemical measurements rather than directly measuring sensory characteristics such as aroma, taste, and overall consumer preference.
+
+
+# Conclusion
+
+This study applied MANOVA, Principal Component Analysis, and Exploratory Factor Analysis to investigate the physicochemical characteristics of Portuguese Vinho Verde red and white wines. The MANOVA results established that the two wine types differ significantly in their combined physicochemical characteristics, with volatile acidity, chlorides, and fixed acidity showing particularly substantial differences. Red wines generally exhibited higher fixed acidity, volatile acidity, chloride concentration, and density, while white wines had higher residual sugar and slightly higher alcohol content.
+
+The PCA reduced the 11 physicochemical measurements into 3 principal components addressing about 64.360% of the total variability. These components represented sulfur dioxide and chemical composition, density and alcohol composition, and acidity and pH characteristics. Meanwhile, the EFA identified four possible underlying factors associated with density, sugar and alcohol; sulfur dioxide; acidity; and sulphates and chlorides. Although these factors revealed additional relationships among the chemical measurements, the low KMO value, cross-loadings, and Heywood case suggests that the factor solution must be interpreted cautiously. Overall, the findings demonstrate that Vinho Verde wines possess interconnected physicochemical characteristics and that red and white varieties exhibit distinct chemical profiles. The combined use of MANOVA, PCA, and EFA provides complementary perspectives on these differences and relationships, while also highlighting the importance of considering statistical assumptions and methodological limitations when interpreting multivariate results.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
