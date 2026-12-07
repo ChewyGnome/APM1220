@@ -1,0 +1,1610 @@
+---
+title: "Formative Assessment 7"
+subtitle: "APM1220 - Applied Multivariate Data Analysis"
+author: "Sindayen, Lorenzo Danilo V. \\ Tupas, Aldrin A."
+date: "December 7, 2026"
+output:
+  pdf_document:
+    latex_engine: xelatex
+  html_document:
+    df_print: paged
+header-includes:
+  - \usepackage{indentfirst}
+  - \setlength{\parindent}{1.27cm}
+  - \setlength{\parskip}{0.5em}
+  - \linespread{1.15}
+---
+
+```{r setup, include=FALSE}
+library(tidyverse)
+library(knitr)
+library(MASS)
+library(car)
+library(ResourceSelection)
+library(pROC)
+library(rpart)
+library(rpart.plot)
+library(caret)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 8,
+  fig.height = 5
+)
+
+set.seed(123)
+```
+
+
+# Import the Dataset
+
+```{r}
+bank <- read.csv(
+  "bank-additional-full.csv",
+  sep = ";",
+  header = TRUE,
+  stringsAsFactors = FALSE
+)
+
+cat("Number of observations:", nrow(bank), "\n")
+cat("Number of variables:", ncol(bank), "\n")
+
+names(bank)
+
+str(bank)
+
+head(bank)
+```
+
+---
+
+\begin{center}
+\textit{GitHub Link:} \\
+\url{https://github.com/ChewyGnome/APM1220}
+\end{center}
+
+---
+
+# Introduction
+
+The UCI Bank Marketing Dataset contains information about the marketing campaigns conducted by a Portuguese banking institution. It consists of 41,188 observations and 21 variables describing clients' demographic characteristics, financial circumstances, previous marketing interactions, and relevant economic indicators. The dataset is intended to investigate the factors associated with whether a client subscribes to a bank term deposit following a direct marketing campaign.
+
+This assessment focuses on the development of a binary logistic regression model used to predict if a client is prone to subscibe to a term deposit. The response variable, y, suggests whether the client subscribed (yes) or did not subscribe (no). Several numerical and categorical explanatory variables will be selected to examine their relationships with the subscription outcome.
+
+
+# Part 1 - Data Exploration and Preparation
+
+## 1.1 Describe the Bank Marketing Dataset and Identify Its Variables
+
+The Bank Marketing Dataset consists of 41,188 observations and 21 variables. These variables contain information about the clients, having data regarding their financial circumstances, marketing campaign interactions, and economic conditions during the campaigns.The dataset contains both numerical and categorical variables. Numerical variables represent measurable quantities, such as age, the number of campaign contacts, and economic indicators. Categorical variables describe characteristics such as occupation, marital status, communication method, and previous campaign outcomes.
+
+```{r}
+dim(bank)
+
+data_structure <- data.frame(
+  Variable = names(bank),
+  Data_Type = sapply(bank, function(x) class(x)[1])
+)
+
+kable(
+  data_structure,
+  caption = "Variables and Data Types in the Bank Marketing Dataset"
+)
+```
+
+
+## 1.2 Identify the Response Variable and Selected Explanatory Variables
+
+The response variable is y which serves as the indication to whether a client has subscribed to a long term deposit. This contains two possible outcomes: a yes and no, making it a suitable target for binary logistic regression.
+
+The selected explanatory variables include both numerical and categorical predictors. These variables were chosen to represent demographic characteristics, financial circumstances, and marketing campaign information that may influence a client's decision to subscribe.
+
+Selected numerical predictors:
+
+* age – The client's age.
+* campaign – Number of contacts performed during the current campaign.
+* previous – Number of contacts performed before the current campaign.
+* euribor3m – Three-month Euribor interest rate.
+
+Selected categorical predictors:
+
+* job – Type of occupation.
+* marital – Marital status.
+* education – Educational qualification.
+* housing – Whether the client has a housing loan.
+* loan – Whether the client has a personal loan.
+* contact – Communication method used to contact the client.
+* day_of_week – Day of the week when the client was last contacted.
+* poutcome – Outcome of the previous marketing campaign.
+
+The variables duration and default will be excluded from the main predictive model. The former is excluded to prevent information leakage, while the latter contains a substantial number of unknown entries. The variable month will also be excluded because the chronological training subset does not contain all its categories, which could cause prediction problems when evaluating the later observations.
+ 
+```{r}
+response_var <- "y"
+
+numeric_vars <- c(
+  "age",
+  "campaign",
+  "previous",
+  "euribor3m"
+)
+
+categorical_vars <- c(
+  "job",
+  "marital",
+  "education",
+  "housing",
+  "loan",
+  "contact",
+  "day_of_week",
+  "poutcome"
+)
+
+cat("Response Variable:", response_var, "\n")
+
+cat("\nNumerical Predictors:\n")
+print(numeric_vars)
+
+cat("\nCategorical Predictors:\n")
+print(categorical_vars)
+```
+
+
+## 1.3A Examine the Distribution of the Response Variable
+
+```{r}
+class_distribution <- bank %>%
+  count(y, name = "Frequency") %>%
+  mutate(
+    Percentage = Frequency / sum(Frequency) * 100
+  )
+
+kable(
+  class_distribution,
+  digits = 2,
+  caption = "Distribution of Term Deposit Subscription Outcomes"
+)
+```
+
+The response distribution is also visualized using a bar chart.
+
+```{r}
+ggplot(
+  class_distribution,
+  aes(x = y, y = Frequency, fill = y)
+) +
+  geom_col() +
+  geom_text(
+    aes(label = Frequency),
+    vjust = -0.5
+  ) +
+  labs(
+    title = "Distribution of Term Deposit Subscriptions",
+    x = "Subscription Outcome",
+    y = "Number of Clients"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+*Interpretation:*
+The response distribution shows a substantial disparity between the two subscription outcomes. Out of 41,188 observations, 36,548 clients (88.73%) did not subscribe to a term deposit, while only 4,640 clients (11.27%) successfully subscribed. The bar chart further illustrates this imbalance, with the number of non-subscribers considerably exceeding the number of subscribers. This suggests that the dataset is dominated by negative outcomes, which may affect the classification performance of the logistic regression model, particularly its ability to correctly identify clients who subscribe. Therefore, accuracy alone may not be sufficient when evaluating the model, and additional measures such as sensitivity and specificity should also be considered.
+
+## 1.3B Examine the Characteristics of the Explanatory Variables
+
+```{r}
+descriptive_stats <- bank %>%
+  summarise(
+    across(
+      all_of(numeric_vars),
+      list(
+        Mean = ~mean(.x, na.rm = TRUE),
+        SD = ~sd(.x, na.rm = TRUE),
+        Median = ~median(.x, na.rm = TRUE),
+        Minimum = ~min(.x, na.rm = TRUE),
+        Maximum = ~max(.x, na.rm = TRUE)
+      )
+    )
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = c("Variable", ".value"),
+    names_pattern = "(.+)_(Mean|SD|Median|Minimum|Maximum)"
+  )
+
+kable(
+  descriptive_stats,
+  digits = 3,
+  caption = "Descriptive Statistics of the Numerical Predictors"
+)
+```
+
+The distributions of the numerical predictors are visualized using histograms.
+
+```{r}
+bank %>%
+  dplyr::select(all_of(numeric_vars)) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  ggplot(aes(x = Value)) +
+  geom_histogram(
+    bins = 30,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  facet_wrap(
+    ~Variable,
+    scales = "free",
+    ncol = 2
+  ) +
+  labs(
+    title = "Distributions of Numerical Predictors",
+    x = "Value",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+```
+
+The categorical explanatory variables are examined using frequency distributions to identify the number of observations belonging to each category.
+
+```{r}
+for (variable in categorical_vars) {
+
+  category_distribution <- bank %>%
+    count(
+      Category = .data[[variable]],
+      name = "Frequency"
+    ) %>%
+    mutate(
+      Percentage = Frequency / sum(Frequency) * 100
+    )
+
+  cat("\nDistribution of", variable, "\n")
+
+  print(
+    kable(
+      category_distribution,
+      digits = 2,
+      caption = paste(
+        "Frequency Distribution of",
+        variable
+      )
+    )
+  )
+}
+```
+
+*Interpretation:*
+The descriptive statistics reveal considerable differences in the distributions of the four numerical predictors. Age has a mean of 40.024 years and a standard deviation of 10.421, indicating a relatively wide range of client ages, from 17 to 98. Campaign has a mean of 2.568 contacts but a maximum of 56, suggesting that most clients received relatively few contacts while a smaller number experienced repeated contact attempts. Similarly, Previous has a mean of 0.173 and a median of zero, indicating that most clients had no previous campaign contacts. Euribor3m has a mean of 3.621 and a median of 4.857, suggesting that its observations are concentrated toward the higher end of its range. These numerical characteristics provide an initial understanding of the clients and economic conditions represented in the dataset.
+
+The histograms support these observations, showing that Age is concentrated around younger and middle-aged clients with a longer tail toward older ages, while Campaign is strongly right-skewed, with most observations concentrated at low contact counts. Previous is heavily concentrated at zero, indicating that most clients had no prior campaign contacts, whereas Euribor3m displays distinct concentrations across several interest-rate levels, particularly near 5.0. The categorical frequency distributions further show that admin. (25.30%) and blue-collar (22.47%) are the most common occupations, married clients represent the majority (60.52%), and university-degree holders account for the largest education category (29.54%). Most clients have no personal loan (82.43%), cellular communication is more common (63.47%), and previous campaign outcomes are predominantly nonexistent (86.34%). 
+
+## 1.4A Examine Missing Values, Unknown Entries, and Potential Outliers
+
+Missing values are examined to determine whether any variables contain incomplete observations. The presence of missing values may affect model estimation and require appropriate preprocessing procedures.
+
+```{r}
+missing_values <- data.frame(
+  Variable = names(bank),
+  Missing_Values = colSums(is.na(bank))
+)
+
+kable(
+  missing_values,
+  caption = "Missing Values in the Bank Marketing Dataset"
+)
+```
+
+The categorical variables are also examined for entries labeled "unknown". These entries are distinct from actual missing values and will be treated as separate categorical levels during model estimation.
+
+```{r}
+unknown_counts <- sapply(
+  bank %>% dplyr::select(where(is.character)),
+  function(x) sum(x == "unknown", na.rm = TRUE)
+)
+
+unknown_summary <- data.frame(
+  Variable = names(unknown_counts),
+  Unknown_Entries = as.numeric(unknown_counts)
+)
+
+kable(
+  unknown_summary,
+  caption = "Unknown Entries in Categorical Variables"
+)
+```
+
+Potential outliers in the numerical predictors are identified using the interquartile range (IQR) method. An observation is flagged when its value falls below $Q_1 - 1.5(\text{IQR})$ or above $Q_3 + 1.5(\text{IQR})$.
+
+```{r}
+outlier_summary <- lapply(numeric_vars, function(variable) {
+
+  Q1 <- quantile(
+    bank[[variable]],
+    0.25,
+    na.rm = TRUE
+  )
+
+  Q3 <- quantile(
+    bank[[variable]],
+    0.75,
+    na.rm = TRUE
+  )
+
+  IQR_value <- IQR(
+    bank[[variable]],
+    na.rm = TRUE
+  )
+
+  lower_bound <- Q1 - 1.5 * IQR_value
+  upper_bound <- Q3 + 1.5 * IQR_value
+
+  outlier_indices <- which(
+    bank[[variable]] < lower_bound |
+      bank[[variable]] > upper_bound
+  )
+
+  data.frame(
+    Variable = variable,
+    Lower_Bound = lower_bound,
+    Upper_Bound = upper_bound,
+    Number_of_Outliers = length(outlier_indices)
+  )
+}) %>%
+  bind_rows()
+
+kable(
+  outlier_summary,
+  digits = 3,
+  caption = "Potential Outliers Identified Using the IQR Method"
+)
+```
+
+Boxplots are generated to visualize the distributions and potential extreme observations.
+
+```{r}
+bank %>%
+  dplyr::select(dplyr::all_of(numeric_vars)) %>%
+  tidyr::pivot_longer(
+    cols = dplyr::everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  ggplot2::ggplot(ggplot2::aes(x = Variable, y = Value)) +
+  ggplot2::geom_boxplot(fill = "steelblue", alpha = 0.7) +
+  ggplot2::facet_wrap(
+    ~Variable,
+    scales = "free",
+    ncol = 2
+  ) +
+  ggplot2::labs(
+    title = "Boxplots of Numerical Predictors",
+    x = "Variable",
+    y = "Value"
+  ) +
+  ggplot2::theme_minimal()
+```
+
+*Interpretation:*
+The missing-value analysis suggests that all 21 variables contain zero actual missing values, confirming that the dataset does not require additional treatment for NA observations. However, the unknown-entry summary identifies incomplete categorical information represented by the value "unknown", particularly in default (8,597 entries), education (1,731), housing (990), and loan (990). These entries are distinct from actual missing values and are therefore retained as separate categorical levels rather than automatically removed. The IQR analysis identifies 469 potential outliers in Age, 2,406 in Campaign, and 5,625 in Previous, while Euribor3m has no observations outside its calculated IQR bounds. The boxplots support these findings by showing unusually high values in Age and Campaign and a strong concentration of Previous at zero. In particular, the high number of flagged observations for Previous results from both its first and third quartiles being zero, meaning that positive previous-contact counts are flagged by the IQR method; these observations should not automatically be considered erroneous. 
+
+## 1.4B Perform Data Preprocessing and Partition the Dataset
+
+```{r}
+bank_model <- bank %>%
+  dplyr::select(
+    y,
+    tidyselect::all_of(numeric_vars),
+    tidyselect::all_of(categorical_vars)
+  )
+
+train_size <- floor(0.70 * nrow(bank_model))
+
+train_data <- bank_model[1:train_size, ]
+
+test_data <- bank_model[
+  (train_size + 1):nrow(bank_model),
+]
+
+train_data$y <- factor(
+  train_data$y,
+  levels = c("no", "yes")
+)
+
+test_data$y <- factor(
+  test_data$y,
+  levels = c("no", "yes")
+)
+
+for (variable in categorical_vars) {
+
+  train_data[[variable]] <- factor(
+    train_data[[variable]]
+  )
+
+  test_data[[variable]] <- factor(
+    test_data[[variable]],
+    levels = levels(train_data[[variable]])
+  )
+}
+
+cat("Training observations:", nrow(train_data), "\n")
+cat("Testing observations:", nrow(test_data), "\n")
+
+cat("Training percentage:",
+    round(nrow(train_data) / nrow(bank_model) * 100, 2),
+    "%\n")
+
+cat("Testing percentage:",
+    round(nrow(test_data) / nrow(bank_model) * 100, 2),
+    "%\n")
+```
+
+The response distribution in both subsets is examined to determine whether the proportion of subscriptions differs between the training and testing datasets.
+
+```{r}
+training_distribution <- train_data %>%
+  count(y, name = "Frequency") %>%
+  mutate(
+    Percentage = Frequency / sum(Frequency) * 100
+  )
+
+kable(
+  training_distribution,
+  digits = 2,
+  caption = "Response Distribution in the Training Dataset"
+)
+
+testing_distribution <- test_data %>%
+  count(y, name = "Frequency") %>%
+  mutate(
+    Percentage = Frequency / sum(Frequency) * 100
+  )
+
+kable(
+  testing_distribution,
+  digits = 2,
+  caption = "Response Distribution in the Testing Dataset"
+)
+```
+
+Important preprocessing verification:
+
+```{r}
+colSums(is.na(train_data))
+colSums(is.na(test_data))
+
+lapply(
+  train_data[categorical_vars],
+  levels
+)
+
+table(train_data$y)
+table(test_data$y)
+```
+
+*Interpretation:*
+The dataset was successfully prepared and divided according to its original chronological ordering, with 28,831 observations (70%) assigned to the training dataset and 12,357 observations (30%) assigned to the testing dataset. The categorical predictors were converted into factors, while the response variable was encoded with "no" and "yes" as its two levels. The missing-value checks confirmed that neither subset contains actual missing observations, and the categorical-level verification confirmed that the selected factor levels were retained for model estimation and prediction. However, the response distributions differ considerably between the two subsets: the training dataset contains 27,225 non-subscribers (94.43%) and 1,606 subscribers (5.57%), whereas the testing dataset contains 9,323 non-subscribers (75.45%) and 3,034 subscribers (24.55%). This difference reflects the chronological partitioning of the original dataset suggesting a substantial change in subscription prevalence between the earlier and later observations.
+
+
+# Part 2  – Binary Logistic Regression
+
+## 2.1 Formulate and Estimate the Binary Logistic Regression Model
+
+Binary logistic regression is used to examine the relationship between the selected explanatory variables and the probability that a client subscribes to a term deposit. Unlike linear regression, which predicts continuous outcomes, logistic regression models the probability of a binary response using the logistic function.
+
+The general logistic regression model is expressed as:
+
+$$\log \left( \frac{p}{1 - p} \right) = \beta_0 + \beta_1 X_1 + \beta_2 X_2 + \cdots + \beta_k X_k$$
+
+Where:
+
+* $p$ represents the probability that a client subscribes to a term deposit.
+* $\frac{p}{1 - p}$ represents the odds of subscription.
+* $\beta_0$ represents the intercept.
+* $\beta_1, \dots, \beta_k$ represent the regression coefficients.
+* $X_1, \dots, X_k$ represent the explanatory variables.
+
+The binary logistic regression model is estimated using the training dataset. The response variable is `y`, while the selected numerical and categorical predictors are used as explanatory variables.
+
+```{r}
+logistic_model <- glm(
+  y ~ age +
+    campaign +
+    previous +
+    euribor3m +
+    job +
+    marital +
+    education +
+    housing +
+    loan +
+    contact +
+    day_of_week +
+    poutcome,
+  data = train_data,
+  family = binomial(link = "logit")
+)
+
+summary(logistic_model)
+```
+
+*Interpretation:*
+The model results suggests that several explanatory variables have statistically significant associations with the probability of subscribing to a term deposit, including Age, Campaign, Euribor3m, certain occupational and educational categories, Contact, Day of the Week, and Previous Campaign Outcome. The model also produced a null deviance of 12,396 and a residual deviance of 11,856, indicating an improvement in model fit after incorporating the explanatory variables. However, R reported one coefficient as undefined because of a singularity, specifically loanunknown, meaning that this coefficient could not be independently estimated due to redundancy in the model's design matrix. 
+
+## 2.2 Present the Estimated Regression Coefficients and Statistical Results
+
+The following table presents the estimated regression coefficients and their corresponding statistical results.
+
+```{r}
+coefficient_results <- summary(logistic_model)$coefficients
+
+coefficient_table <- data.frame(
+  Predictor = rownames(coefficient_results),
+  Estimate = coefficient_results[, "Estimate"],
+  Standard_Error = coefficient_results[, "Std. Error"],
+  Z_Value = coefficient_results[, "z value"],
+  P_Value = coefficient_results[, "Pr(>|z|)"]
+)
+
+kable(
+  coefficient_table,
+  digits = 4,
+  caption = "Estimated Coefficients of the Binary Logistic Regression Model"
+)
+```
+
+*Interpretation:*
+The estimated regression coefficients show that several predictors have statistically significant relationships with term deposit subscription at the 0.05 significance level. Among the numerical predictors, Age ($\beta$ = -0.0088, p = 0.0082), Campaign ($\beta$ = -0.0225, p = 0.0266), and Euribor3m ($\beta$ = -0.4777, p < 0.001) have negative coefficients, indicating that increases in these variables are associated with lower log-odds of subscription, holding the other predictors constant. For categorical predictors, being retired ($\beta$ = 0.6731, p < 0.001) or a student ($\beta$ = 0.5858, p = 0.0054) is associated with higher log-odds relative to the reference occupation, while telephone contact ($\beta$ = -0.3812, p < 0.001) and being contacted on Thursday ($\beta$ = -0.1957, p = 0.0204) are associated with lower log-odds relative to their respective reference categories. University-degree education ($\beta$ = 0.2725, p = 0.0241) and a successful previous campaign outcome ($\beta$ = 0.9663, p = 0.0291) also have positive and statistically significant coefficients. The remaining coefficients generally have p-values above 0.05, providing insufficient evidence of individual associations after controlling for the other predictors.
+
+## 2.3 Compute and Interpret the Odds Ratios
+
+The regression coefficients of a logistic regression model are expressed in terms of log-odds, which can be difficult to interpret directly. Therefore, the coefficients are exponentiated to obtain odds ratios (OR), which provide a more understandable measure of the relationship between explanatory variables and the likelihood of subscription.
+
+The odds ratio is calculated using:
+
+$$\text{OR} = e^{\beta}$$
+
+Where:
+
+* $\text{OR}$ represents the odds ratio.
+* $\beta$ represents the estimated regression coefficient.
+
+The interpretation of an odds ratio depends on its value:
+
+* If $\text{OR} > 1$, the predictor is associated with higher odds of subscribing.
+* If $\text{OR} < 1$, the predictor is associated with lower odds of subscribing.
+* If $\text{OR} = 1$, the predictor does not indicate a change in the odds of subscribing.
+
+```{r}
+odds_ratios <- exp(coef(logistic_model))
+
+odds_ratio_table <- data.frame(
+  Predictor = names(odds_ratios),
+  Odds_Ratio = as.numeric(odds_ratios)
+)
+
+kable(
+  odds_ratio_table,
+  digits = 4,
+  caption = "Odds Ratios of the Logistic Regression Predictors"
+)
+```
+
+*Interpretation:*
+The odds ratios provide a more practical interpretation of the estimated logistic regression coefficients. Among the numerical predictors, Age has an odds ratio of 0.9912, with 0.88% lower odds of subscription for each additional year of age, while Campaign has an odds ratio of 0.9777, corresponding to 2.23% lower odds for each additional contact during the current campaign. Euribor3m has an odds ratio of 0.6202, with 37.98% lower odds of subscription for each one-unit increase in the three-month Euribor rate, holding other variables constant. For categorical predictors, retired clients have approximately 96.04% higher odds of subscription, while students have approximately 79.64% higher odds compared with clients in the reference occupation category. Conversely, telephone contact is associated with approximately 31.69% lower odds of subscription compared with cellular contact. These results suggest that economic conditions, occupational characteristics, client age, and communication methods are important factors associated with subscription behavior. 
+
+## 2.4 Present the 95% Confidence Intervals of the Estimated Odds Ratios
+
+The 95% confidence intervals are calculated to assess the precision of the estimated regression coefficients and odds ratios. These intervals provide a range of plausible values for the population parameters based on the fitted model.
+
+The confidence interval for a regression coefficient is expressed as:
+
+$$\hat{\beta}_j \pm z_{\alpha/2} \text{SE}(\hat{\beta}_j)$$
+
+For a 95% confidence level:
+
+$$\hat{\beta}_j \pm 1.96 \text{SE}(\hat{\beta}_j)$$
+
+The confidence interval for the odds ratio is obtained by exponentiating the lower and upper coefficient limits:
+
+$$\text{CI}_{\text{OR}} = \left[ e^{\hat{\beta}_j - 1.96 \text{SE}(\hat{\beta}_j)}, \, e^{\hat{\beta}_j + 1.96 \text{SE}(\hat{\beta}_j)} \right]$$
+
+```{r}
+model_coefficients <- summary(logistic_model)$coefficients
+
+coefficient_lower <- model_coefficients[, "Estimate"] -
+  1.96 * model_coefficients[, "Std. Error"]
+
+coefficient_upper <- model_coefficients[, "Estimate"] +
+  1.96 * model_coefficients[, "Std. Error"]
+
+odds_ratio_ci <- data.frame(
+  Predictor = rownames(model_coefficients),
+  Odds_Ratio = exp(model_coefficients[, "Estimate"]),
+  Lower_95_CI = exp(coefficient_lower),
+  Upper_95_CI = exp(coefficient_upper)
+)
+
+kable(
+  odds_ratio_ci,
+  digits = 4,
+  caption = "Odds Ratios and 95% Confidence Intervals"
+)
+```
+
+*Interpretation:*
+The 95% confidence intervals provide additional information about the precision and statistical significance of the estimated odds ratios. Euribor3m has an odds ratio of 0.6202 with a confidence interval of [0.5901, 0.6519], indicating a consistently negative association with subscription because the interval does not contain 1. Similarly, Age [0.9848, 0.9977] and Campaign [0.9585, 0.9974] have confidence intervals entirely below 1, supporting their negative associations with subscription odds. Among the categorical predictors, retired [1.4666, 2.6204] and student [1.1886, 2.7152] occupations have intervals entirely above 1, indicating higher subscription odds relative to the reference occupation, while telephone contact [0.6097, 0.7653] has an interval entirely below 1. University-degree education [1.0363, 1.6642] and successful previous campaign outcomes [1.1033, 6.2615] also have intervals above 1. In contrast, several other predictors have confidence intervals containing 1, indicating that their estimated effects are not statistically distinguishable from no change in subscription odds at the 5% significance level. 
+
+
+## 2.5 Examine the Significance of the Fitted Logistic Regression Model
+
+The significance of the individual regression coefficients is initially examined using their corresponding Wald statistics and p-values. A significance level of $\alpha = 0.05$ is used to determine whether individual coefficients provide sufficient statistical evidence of an association with the subscription outcome.
+
+The hypotheses for an individual regression coefficient are:
+
+$$H_0 : \beta_j = 0$$
+
+$$H_1 : \beta_j \neq 0$$
+
+Where:
+
+* $H_0$ indicates that the predictor has no statistically significant association with the log-odds of subscription, conditional on the other predictors.
+* $H_1$ indicates that the predictor has a statistically significant association with the log-odds of subscription, conditional on the other predictors.
+
+```{r}
+# Extract individual coefficient significance
+wald_results <- data.frame(
+  Predictor = rownames(coefficient_results),
+  Z_Value = coefficient_results[, "z value"],
+  P_Value = coefficient_results[, "Pr(>|z|)"]
+) %>%
+  mutate(
+    Significance = ifelse(
+      P_Value < 0.05,
+      "Statistically Significant",
+      "Not Statistically Significant"
+    )
+  )
+
+kable(
+  wald_results,
+  digits = 4,
+  caption = "Wald Tests for Individual Logistic Regression Coefficients"
+)
+```
+
+*Interpretation:*
+The Wald tests identify the individual regression coefficients that are statistically significant at $\alpha$ = 0.05. Among the numerical predictors, Age (p = 0.0082), Campaign (p = 0.0266), and Euribor3m (p < 0.001) are statistically significant, while Previous (p = 0.8019) is not. For categorical predictors, significant coefficients include Retired (p < 0.001), Student (p = 0.0054), University Degree (p = 0.0241), Telephone Contact (p < 0.001), Thursday (p = 0.0204), and Successful Previous Campaign Outcome (p = 0.0291). The remaining estimated coefficients do not provide sufficient evidence of individual statistical significance. These results suggests that subscription behavior is associated with several demographic, economic, and campaign-related characteristics, although the significance of an individual category should be distinguished from the significance of its entire categorical predictor. 
+
+
+# Part 3 - Statistical Inference and Interpretation
+
+## 3.1 Conduct a Likelihood Ratio Test for the Overall Logistic Regression Model
+
+The likelihood ratio test (LRT) is conducted to determine whether the fitted logistic regression model provides a statistically significant improvement over an intercept-only model. The intercept-only model contains no explanatory variables and serves as the baseline for comparison.
+
+The test evaluates whether including the selected explanatory variables significantly improves the model's ability to explain the subscription outcomes.
+
+**Hypotheses:**
+
+* $H_0$: All regression coefficients associated with the explanatory variables are simultaneously equal to zero.
+* $H_1$: At least one regression coefficient associated with the explanatory variables is not equal to zero.
+
+The likelihood ratio test statistic is calculated as:
+
+$$G^2 = -2 \ln \left( \frac{L_0}{L_1} \right)$$
+
+Alternatively:
+
+$$G^2 = D_0 - D_1$$
+
+Where:
+
+* $D_0$ represents the deviance of the intercept-only model.
+* $D_1$ represents the residual deviance of the fitted logistic regression model.
+* $L_0$ represents the likelihood of the intercept-only model.
+* $L_1$ represents the likelihood of the fitted logistic regression model.
+
+The test statistic approximately follows a chi-square distribution, with degrees of freedom equal to the difference in the number of estimated parameters between the two models.
+
+```{r}
+null_model <- glm(
+  y ~ 1,
+  data = train_data,
+  family = binomial(link = "logit")
+)
+
+likelihood_ratio_test <- anova(
+  null_model,
+  logistic_model,
+  test = "Chisq"
+)
+
+likelihood_ratio_test
+```
+
+*Interpretation:*
+The likelihood ratio test comparing the fitted logistic regression model with the intercept-only model produces a deviance difference of 540.11 with 35 degrees of freedom and a p-value below $2.2 \times 10^{-16}$. Since the p-value is substantially below the significance level of $\alpha = 0.05$, the null hypothesis is rejected. This suggests that the explanatory variables collectively provide a statistically significant improvement in explaining term deposit subscription outcomes compared with a model containing only an intercept. Therefore, the fitted logistic regression model is statistically significant overall, suggesting that at least one of the selected predictors contributes meaningfully to explaining the probability of subscription.
+
+
+## Identify Statistically Significant Predictors Using Likelihood Ratio Tests
+
+In addition to examining individual Wald statistics, likelihood ratio tests are performed to evaluate the overall contribution of each explanatory variable to the logistic regression model.
+
+This is particularly useful for categorical predictors because a categorical variable may contain several estimated coefficients corresponding to its different categories. Testing the variable as a whole provides a more comprehensive assessment of its statistical contribution.
+
+**Hypotheses:**
+
+* $H_0$: The explanatory variable does not significantly contribute to the logistic regression model.
+* $H_1$: The explanatory variable significantly contributes to the logistic regression model.
+
+The likelihood ratio test is conducted by comparing the full model with a reduced model in which one explanatory variable is removed.
+
+```{r}
+predictor_lrt <- drop1(
+  logistic_model,
+  test = "Chisq"
+)
+
+predictor_lrt
+```
+
+The results are organized into a table to identify which explanatory variables contribute significantly to the fitted model.
+
+```{r}
+predictor_significance <- as.data.frame(predictor_lrt) %>%
+  rownames_to_column("Predictor") %>%
+  filter(Predictor != "<none>") %>%
+  mutate(
+    Significance = ifelse(
+      `Pr(>Chi)` < 0.05,
+      "Statistically Significant",
+      "Not Statistically Significant"
+    )
+  ) %>%
+  arrange(`Pr(>Chi)`)
+
+kable(
+  predictor_significance,
+  digits = 4,
+  caption = "Likelihood Ratio Tests for Individual Predictors"
+)
+```
+
+*Interpretation:*
+The likelihood ratio tests identify six statistically significant explanatory variables at $\alpha$ = 0.05: Euribor3m (LRT = 298.076, p < 0.001), Contact (LRT = 43.912, p < 0.001), Job (LRT = 33.864, p = 0.0004), Age (LRT = 7.052, p = 0.0079), Day of the Week (LRT = 12.286, p = 0.0153), and Campaign (LRT = 5.343, p = 0.0208). Among these, Euribor3m provides the strongest statistical contribution, followed by Contact and Job. In contrast, Previous, Marital Status, Education, Housing, Loan, and Previous Campaign Outcome do not demonstrate statistically significant overall contributions because their p-values exceed 0.05. These findings suggests that economic conditions, communication methods, occupational characteristics, client age, and campaign contact frequency are particularly relevant predictors of term deposit subscription when evaluated as complete explanatory variables.
+
+
+## 3.3 Interpret the Important Predictors in Terms of Their Effects on Subscription Odds
+
+```{r}
+important_predictors <- predictor_significance %>%
+  slice_head(n = 3) %>%
+  pull(Predictor)
+
+important_predictors
+```
+
+The corresponding odds ratios and confidence intervals are extracted below.
+
+```{r}
+important_coefficients <- unlist(
+  lapply(
+    important_predictors,
+    function(variable) {
+      grep(
+        paste0("^", variable),
+        names(coef(logistic_model)),
+        value = TRUE
+      )
+    }
+  )
+)
+
+important_results <- coefficient_table %>%
+  dplyr::filter(Predictor %in% important_coefficients) %>%
+  dplyr::left_join(
+    odds_ratio_ci,
+    by = "Predictor"
+  )
+
+knitr::kable(
+  important_results %>%
+    dplyr::select(
+      Predictor,
+      Estimate,
+      Standard_Error,
+      P_Value,
+      Odds_Ratio,
+      Lower_95_CI,
+      Upper_95_CI
+    ),
+  digits = 4,
+  caption = "Odds Ratios and Confidence Intervals of the Three Most Important Predictors"
+)
+```
+
+*Interpretation:*
+The likelihood ratio tests identify Euribor3m, Contact, and Job as the three most important predictors based on their statistical contributions to the logistic regression model. Euribor3m has the strongest contribution (LRT = 298.076, p < 0.001), with an odds ratio of 0.6202 and a 95% confidence interval of [0.5901, 0.6519]. Suggesting that a one-unit increase in the three-month Euribor interest rate is associated with approximately 37.98% lower odds of subscription, holding other predictors constant. Contact is also highly significant (LRT = 43.912, p < 0.001), with telephone contact having an odds ratio of 0.6831 and a confidence interval of [0.6097, 0.7653]. This suggests that clients contacted by telephone have approximately 31.69% lower odds of subscribing compared with those contacted through cellular communication.
+
+Job is statistically significant as a categorical predictor (LRT = 33.864, p = 0.0004), although its individual categories demonstrate different levels of significance relative to the reference occupation, admin. Retired clients have an odds ratio of 1.9604 (95% CI: [1.4666, 2.6204]), indicating approximately 96.04% higher subscription odds, while students have an odds ratio of 1.7964 (95% CI: [1.1886, 2.7152]), indicating approximately 79.64% higher odds. However, the remaining occupational categories do not individually demonstrate statistically significant differences at the 0.05 level.
+
+
+## 3.4 Discuss the Practical Implications of the Findings
+
+The overall likelihood ratio test confirms that the fitted logistic regression model provides a statistically significant improvement over the intercept-only model, with a deviance difference of 540.11 and a p-value below 2.2 × 10⁻¹⁶. Furthermore, the individual likelihood ratio tests identify Euribor3m, Contact, Job, Age, Day of the Week, and Campaign as statistically significant explanatory variables. Among these, Euribor3m demonstrates the strongest contribution to the model, followed by Contact and Job. The odds ratio results further suggest that higher Euribor3m values, telephone contact, increasing client age, and more frequent campaign contacts are associated with lower subscription odds, while retired and student clients demonstrate higher odds relative to the reference occupation. These findings suggest that both economic conditions and client characteristics are relevant when understanding the factors associated with term deposit subscription.
+
+From a practical perspective, the bank could use these findings to improve its direct marketing strategies by considering clients' occupational characteristics, economic conditions, and communication preferences when identifying potential subscribers. Retired and student clients may represent promising occupational segments, while cellular communication appears more favorable than telephone contact based on the estimated odds ratios. Additionally, monitoring economic indicators such as Euribor3m may help the bank understand how changing financial conditions relate to subscription behavior. However, these findings represent statistical associations rather than proof of causation, and the substantial difference in subscription proportions between the chronological training and testing datasets should be considered when assessing the model's future usefulness.
+
+
+# Part 4 - Model Checking and Diagnostics
+
+## 4.1 Examine Deviance Residuals
+
+```{r}
+deviance_residuals <- residuals(
+  logistic_model,
+  type = "deviance"
+)
+
+standardized_residuals <- rstandard(
+  logistic_model,
+  type = "deviance"
+)
+
+residual_summary <- data.frame(
+  Observation = rownames(train_data),
+  Deviance_Residual = deviance_residuals,
+  Standardized_Residual = standardized_residuals
+)
+
+unusual_residuals <- residual_summary %>%
+  filter(abs(Standardized_Residual) > 3) %>%
+  arrange(desc(abs(Standardized_Residual)))
+
+cat(
+  "Number of observations with |standardized deviance residual| > 3:",
+  nrow(unusual_residuals),
+  "\n"
+)
+
+kable(
+  head(unusual_residuals, 10),
+  digits = 4,
+  caption = "Observations with the Largest Standardized Deviance Residuals"
+)
+```
+
+The distribution of deviance residuals is visualized using a histogram.
+
+```{r}
+ggplot(
+  residual_summary,
+  aes(x = Deviance_Residual)
+) +
+  geom_histogram(
+    bins = 40,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  labs(
+    title = "Distribution of Deviance Residuals",
+    x = "Deviance Residual",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+```
+
+A residual plot is also generated to examine the relationship between standardized deviance residuals and the fitted probabilities.
+
+```{r}
+residual_plot_data <- data.frame(
+  Fitted_Probability = fitted(logistic_model),
+  Standardized_Residual = standardized_residuals
+)
+
+ggplot(
+  residual_plot_data,
+  aes(
+    x = Fitted_Probability,
+    y = Standardized_Residual
+  )
+) +
+  geom_point(
+    alpha = 0.3,
+    color = "steelblue"
+  ) +
+  geom_hline(
+    yintercept = c(-3, 0, 3),
+    linetype = c("dashed", "solid", "dashed"),
+    color = c("red", "black", "red")
+  ) +
+  labs(
+    title = "Standardized Deviance Residuals vs Fitted Probabilities",
+    x = "Fitted Probability",
+    y = "Standardized Deviance Residual"
+  ) +
+  theme_minimal()
+```
+
+*Interpretation:*
+The standardized deviance residuals versus fitted probabilities plot shows two distinct curved bands, which are expected in binary logistic regression because the response variable has only two possible outcomes. Most observations fall within the reference limits of -3 and +3, indicating that there are no extreme deviance residuals based on this criterion. However, the residuals display a systematic curved pattern rather than a completely random distribution, suggesting that the model may not fully capture all relationships between the explanatory variables and the probability of subscription. Nevertheless, the absence of residuals exceeding the reference limits indicates that there is no strong evidence of severely unusual observations based on the deviance residuals alone.
+
+## 4.2 Investigate Leverage and Influential Observations
+
+```{r}
+leverage_values <- hatvalues(logistic_model)
+
+cooks_distance <- cooks.distance(logistic_model)
+
+n <- nrow(train_data)
+
+p <- length(coef(logistic_model))
+
+leverage_cutoff <- 2 * p / n
+
+cooks_cutoff <- 4 / n
+
+influence_summary <- data.frame(
+  Observation = rownames(train_data),
+  Leverage = leverage_values,
+  Cooks_Distance = cooks_distance
+)
+
+influential_observations <- influence_summary %>%
+  filter(
+    Leverage > leverage_cutoff |
+      Cooks_Distance > cooks_cutoff
+  ) %>%
+  arrange(desc(Cooks_Distance))
+
+cat("Leverage cutoff:", leverage_cutoff, "\n")
+cat("Cook's Distance cutoff:", cooks_cutoff, "\n")
+
+cat(
+  "Number of flagged observations:",
+  nrow(influential_observations),
+  "\n"
+)
+
+kable(
+  head(influential_observations, 10),
+  digits = 5,
+  caption = "Observations Flagged by Leverage and Cook's Distance"
+)
+```
+
+*Interpretation:*
+The leverage and Cook's Distance analysis identified 3,240 potentially influential observations using the specified cutoffs of 0.00257 for leverage and 0.000139 for Cook's Distance. Among the ten observations with the largest Cook's Distance values, observation 26690 has the highest influence, with a leverage of 0.08638 and Cook's Distance of 0.01515, followed by observation 28628, with a leverage of 0.14650 and Cook's Distance of 0.01029. Observation 1609 also exhibits relatively high leverage of 0.03022 and Cook's Distance of 0.00693. These results suggests that several observations have unusual predictor combinations or may exert greater influence on the estimated regression coefficients. However, exceeding the screening cutoffs does not automatically mean that these observations should be removed; they should instead be examined further to determine whether they represent valid but unusual client characteristics.
+
+
+## 4.3 Present Diagnostic Plots
+
+*Leverage Plot*
+
+```{r}
+plot(
+  leverage_values,
+  type = "h",
+  main = "Leverage Values of the Logistic Regression Model",
+  xlab = "Observation",
+  ylab = "Leverage"
+)
+
+abline(
+  h = leverage_cutoff,
+  col = "red",
+  lty = 2
+)
+```
+
+*Cook's Distance Plot*
+
+```{r}
+plot(
+  cooks_distance,
+  type = "h",
+  main = "Cook's Distance Plot",
+  xlab = "Observation",
+  ylab = "Cook's Distance"
+)
+
+abline(
+  h = cooks_cutoff,
+  col = "red",
+  lty = 2
+)
+```
+
+*Residuals vs Leverage Plot*
+
+```{r}
+plot(
+  logistic_model,
+  which = 5
+)
+```
+
+*Interpretation:*
+The leverage plot shows that most observations have relatively low leverage, while several observations exhibit substantially higher values, particularly toward the end of the training dataset. This indicates that certain clients have predictor combinations that are relatively unusual compared with the rest of the observations. Similarly, the Cook's Distance plot reveals numerous observations exceeding the reference cutoff, with the most prominent influential observation corresponding to observation 26690. The residuals versus leverage plot further identifies observations 1609, 26690, and 28628 as particularly noteworthy because they combine relatively large residuals with elevated leverage. Among these, observation 28628 has the highest displayed leverage, while observation 26690 has a comparatively large residual and the highest Cook's Distance in the influence summary.
+
+Overall, the three diagnostic plots indicate that the logistic regression model contains observations that may exert disproportionate influence on the fitted estimates. Nonetheless, the Cook's Distance values remain relatively small in absolute magnitude, with the largest being 0.01515, suggesting that no single observation demonstrates overwhelming influence under the commonly used Cook's Distance heuristic of 1. The large number of flagged observations should therefore be interpreted in the context of the relatively large training sample and the deliberately sensitive cutoffs used.
+
+## 4.4 Evaluate the Adequacy of the Logistic Regression Model
+
+The diagnostic results suggest that the logistic regression model provides a reasonable starting point for describing the relationship between the selected explanatory variables and term deposit subscription, although certain model deficiencies remain. The standardized deviance residuals generally fall within the reference limits of -3 and +3, suggesting that there are no severely unusual observations based on this diagnostic. However, their systematic curved pattern suggests that the model may not fully capture the underlying relationships in the data. Furthermore, the leverage and Cook's Distance analyses identify 3,240 potentially influential observations, with observations 26690, 28628, and 1609 exhibiting particularly noteworthy diagnostic values.
+
+Despite these findings, the relatively small maximum Cook's Distance of 0.01515 suggests that no single observation overwhelmingly dominates the fitted model. Nevertheless, the presence of numerous flagged observations and the systematic residual pattern indicate that the model should be interpreted with caution. Potential improvements could include examining nonlinear relationships, interaction effects, and alternative predictor specifications. Overall, the logistic regression model is usable for further classification analysis, but its diagnostic results suggest that it does not perfectly describe the observed data and that its predictive limitations should be considered when interpreting its classification performance.
+
+# Part 5 – Classification Performance
+
+## 5.1 Generate Predicted Probabilities and Classify Observations
+
+```{r}
+logistic_probabilities <- predict(
+  logistic_model,
+  newdata = test_data,
+  type = "response"
+)
+
+classification_threshold <- 0.50
+
+logistic_predictions <- factor(
+  ifelse(
+    logistic_probabilities >= classification_threshold,
+    "yes",
+    "no"
+  ),
+  levels = levels(test_data$y)
+)
+
+logistic_results <- data.frame(
+  Actual = test_data$y,
+  Predicted_Probability = logistic_probabilities,
+  Predicted_Class = logistic_predictions
+)
+
+head(logistic_results, 10)
+```
+
+*Interpretation:*
+The logistic regression model successfully generated predicted probabilities for the testing observations using a classification threshold of 0.50. However, the first ten predictions demonstrate that the model classified every displayed observation as a non-subscriber, including observations that actually subscribed to a term deposit. For example, observation 28832 has an actual outcome of yes but receives a predicted probability of 0.1824, resulting in a predicted classification of no. Similarly, observation 28840 has an actual outcome of yes but receives a probability of 0.1660. This suggests that the model generally assigns relatively low subscription probabilities and may have difficulty identifying actual subscribers using the selected threshold
+
+
+## 5.2 Construct the Confusion Matrix
+
+```{r}
+logistic_confusion_matrix <- caret::confusionMatrix(
+  data = logistic_predictions,
+  reference = test_data$y,
+  positive = "yes"
+)
+
+logistic_confusion_matrix
+```
+
+*Interpretation:*
+The confusion matrix shows that the logistic regression model accurately classified 9,301 non-subscribers and 53 subscribers, while incorrectly classifying 2,981 actual subscribers as non-subscribers and 22 non-subscribers as subscribers. Although the model achieved an overall accuracy of 75.70%, its sensitivity was only 1.75%, suggesting that it identified very few actual subscribers. In contrast, its specificity reached 99.76%, demonstrating that it was highly effective at identifying non-subscribers. The Cohen's Kappa with a value of 0.0225 suggests very weak agreement beyond chance. Furthermore, the accuracy was not significantly higher than the no-information rate of 75.45% (p = 0.2622). Therefore, the model's relatively high accuracy is largely associated with its ability to classify the majority non-subscriber class rather than effectively identifying clients who subscribe to term deposits
+
+## 5.3 Calculate the Apparent Error Rate
+
+The apparent error rate (APER) measures the proportion of observations that are incorrectly classified by the model.
+
+The formulas are:
+
+$$\text{APER} = \frac{FP + FN}{TP + TN + FP + FN}$$
+
+$$\text{Accuracy} = 1 - \text{APER}$$
+
+Where:
+
+* $TP$: True Positives
+* $TN$: True Negatives
+* $FP$: False Positives
+* $FN$: False Negatives
+
+```{r}
+logistic_accuracy <- as.numeric(
+  logistic_confusion_matrix$overall["Accuracy"]
+)
+
+logistic_aper <- 1 - logistic_accuracy
+
+classification_error <- data.frame(
+  Model = "Logistic Regression",
+  Accuracy = logistic_accuracy,
+  APER = logistic_aper
+)
+
+kable(
+  classification_error,
+  digits = 4,
+  caption = "Accuracy and Apparent Error Rate of Logistic Regression"
+)
+```
+
+*Interpretation:*
+The logistic regression model achieved an accuracy of 75.70% and an apparent error rate of 24.30% on the testing dataset. This indicates that approximately one-quarter of the testing observations were incorrectly classified, corresponding to the combined false-positive and false-negative predictions. Although the accuracy suggests that the model correctly classifies a substantial proportion of clients, the confusion matrix reveals that most of its classification errors involve actual subscribers being incorrectly predicted as non-subscribers. Consequently, the relatively high accuracy should not be interpreted as evidence of strong overall predictive performance, particularly when identifying potential term deposit subscribers is the primary objective.
+
+## 5.4 Calculate Sensitivity and Specificity
+
+Sensitivity measures the proportion of actual subscribers correctly identified by the model, while specificity measures the proportion of actual non-subscribers correctly classified.
+
+The formulas are:
+
+$$\text{Sensitivity} = \frac{TP}{TP + FN}$$
+
+$$\text{Specificity} = \frac{TN}{TN + FP}$$
+
+
+```{r}
+logistic_metrics <- data.frame(
+  Model = "Logistic Regression",
+  Accuracy = as.numeric(
+    logistic_confusion_matrix$overall["Accuracy"]
+  ),
+  Sensitivity = as.numeric(
+    logistic_confusion_matrix$byClass["Sensitivity"]
+  ),
+  Specificity = as.numeric(
+    logistic_confusion_matrix$byClass["Specificity"]
+  ),
+  Precision = as.numeric(
+    logistic_confusion_matrix$byClass["Pos Pred Value"]
+  ),
+  F1_Score = as.numeric(
+    logistic_confusion_matrix$byClass["F1"]
+  )
+)
+
+kable(
+  logistic_metrics,
+  digits = 4,
+  caption = "Classification Performance Measures of Logistic Regression"
+)
+```
+
+*Interpretation:*
+The classification performance measures show that logistic regression achieved an accuracy of 75.70%, sensitivity of 1.75%, and specificity of 99.76%. Its precision was 70.67%, meaning that approximately seven out of ten clients predicted as subscribers actually subscribed. However, its F1-score of only 0.0341 suggests a substantial weakness in balancing precision and sensitivity. These results demonstrate that although the model produces relatively reliable positive predictions, it identifies only a very small proportion of all actual subscribers. Therefore, its classification performance is heavily biased toward the non-subscriber category, making it considerably less effective when the objective is to identify as many potential subscribers as possible.
+
+## 5.5 Evaluate the Predictive Performance of Logistic Regression
+
+The overall predictive performance indicates that the logistic regression model is considerably more effective at identifying non-subscribers than subscribers. Although it achieved an accuracy of 75.70% and a specificity of 99.76%, its sensitivity of only 1.75% demonstrates that it correctly identifies very few actual term deposit subscribers. The confusion matrix confirms this limitation, showing that only 53 out of 3,034 actual subscribers were correctly classified, while 2,981 were incorrectly predicted as non-subscribers. Furthermore, the F1-score of 0.0341 and Cohen's Kappa of 0.0225 suggests a weak classification effectiveness despite the relatively high accuracy.
+
+These findings suggest that the logistic regression model is not sufficiently effective for identifying potential term deposit subscribers when using the default 0.50 classification threshold. Its performance is strongly affected by the imbalance in the response variable, where non-subscribers substantially outnumber subscribers. Consequently, the model tends to favor the majority class, resulting in high specificity but extremely low sensitivity. Adjusting the classification threshold using the training data, applying class-balancing techniques, or exploring alternative classification methods may improve its ability to identify subscribers. Therefore, although logistic regression provides a useful statistical model for examining the relationships between explanatory variables and subscription outcomes, its current classification performance is limited for practical marketing targeting purposes.
+
+
+
+# Part 6 – Alternative Classifier: Classification and Regression Tree (CART)
+
+## 6.1 Fit the CART Classification Model
+
+```{r}
+set.seed(123)
+
+cart_model <- rpart::rpart(
+  y ~ age +
+    campaign +
+    previous +
+    euribor3m +
+    job +
+    marital +
+    education +
+    housing +
+    loan +
+    contact +
+    day_of_week +
+    poutcome,
+  data = train_data,
+  method = "class",
+  control = rpart::rpart.control(
+    cp = 0.001,
+    minsplit = 20,
+    xval = 10,
+    maxdepth = 5
+  )
+)
+
+printcp(cart_model)
+```
+
+The optimal complexity parameter is identified using the minimum cross-validation error. The classification tree is subsequently pruned using the selected value.
+
+```{r}
+optimal_cp <- cart_model$cptable[
+  which.min(cart_model$cptable[, "xerror"]),
+  "CP"
+]
+
+cat(
+  "Optimal Complexity Parameter:",
+  optimal_cp,
+  "\n"
+)
+
+cart_pruned <- rpart::prune(
+  cart_model,
+  cp = optimal_cp
+)
+
+print(cart_pruned)
+```
+
+*Interpretation:*
+The initial CART model identified day_of_week, euribor3m, and job as the variables used in tree construction, suggesting that these predictors contributed to the initial classification process. However, the complexity parameter selected through cross-validation was 0.003424658, corresponding to the minimum cross-validation error of 1.0000. After pruning, the resulting model consisted of only the root node, with no additional branches or splitting variables. This indicates that the pruning procedure removed all potential splits because they did not provide sufficient improvement in predictive performance. Consequently, the final CART model classifies all observations into the majority category, "no," rather than distinguishing between the two subscription outcomes.
+
+## 6.2 Present and Interpret the Classification Tree
+
+```{r}
+rpart.plot::rpart.plot(
+  cart_pruned,
+  type = 2,
+  extra = 104,
+  fallen.leaves = TRUE,
+  box.palette = "Blues",
+  branch.lty = 3,
+  shadow.col = "gray",
+  nn = TRUE,
+  main = "CART Classification Tree for Bank Marketing"
+)
+```
+
+The relative importance of the explanatory variables is also examined to identify which predictors contribute most strongly to the classification tree.
+
+```{r}
+cart_importance <- data.frame(
+  Predictor = names(cart_pruned$variable.importance),
+  Importance = as.numeric(cart_pruned$variable.importance)
+) %>%
+  arrange(desc(Importance))
+
+kable(
+  cart_importance,
+  digits = 3,
+  caption = "Variable Importance in the CART Classification Model"
+)
+```
+
+The terminal nodes are extracted to examine the final classification groups produced by the tree.
+
+```{r}
+terminal_nodes <- cart_pruned$frame %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Node") %>%
+  dplyr::filter(var == "<leaf>") %>%
+  dplyr::mutate(
+    Predicted_Class = attr(cart_pruned, "ylevels")[as.integer(yval)]
+  ) %>%
+  dplyr::select(
+    Node,
+    n,
+    dev,
+    Predicted_Class
+  )
+
+knitr::kable(
+  terminal_nodes,
+  caption = "Terminal Nodes of the Pruned CART Model"
+)
+```
+
+*Interpretation:*
+The pruned classification tree consists of a single terminal node labeled "no," representing 100% of the training observations. The node contains 28,831 observations, with 1,606 subscription cases classified as "yes" and the remaining 27,225 classified as "no." The estimated class probabilities are approximately 0.94 for "no" and 0.06 for "yes," demonstrating the substantial imbalance between the two subscription outcomes. Since the tree contains no branches, it does not establish any decision rules or meaningful predictor-based divisions for identifying potential subscribers.
+
+Furthermore, the variable importance output contains no retained predictors because the pruning procedure eliminated all splits from the original tree. Similarly, the terminal node summary confirms that only one classification group remains, with the predicted class being "no." Although day_of_week, euribor3m, and job appeared in the initial tree construction, none of these variables contributed to the final pruned model. Therefore, the resulting CART model provides very limited classification information and primarily reflects the majority class distribution rather than meaningful relationships between the explanatory variables and subscription outcomes.
+
+## 6.3 Evaluate CART Classification Performance Using the Testing Dataset
+
+The pruned CART model is used to generate predicted probabilities for the testing observations. To ensure a consistent comparison with logistic regression, the same probability threshold of 0.50 is applied.
+
+```{r}
+cart_probabilities <- predict(
+  cart_pruned,
+  newdata = test_data,
+  type = "prob"
+)[, "yes"]
+
+cart_predictions <- factor(
+  ifelse(
+    cart_probabilities >= classification_threshold,
+    "yes",
+    "no"
+  ),
+  levels = levels(test_data$y)
+)
+
+cart_results <- data.frame(
+  Actual = test_data$y,
+  Predicted_Probability = cart_probabilities,
+  Predicted_Class = cart_predictions
+)
+
+head(cart_results, 10)
+```
+
+A confusion matrix is constructed to compare the actual subscription outcomes with the classifications generated by CART.
+
+```{r}
+cart_confusion_matrix <- caret::confusionMatrix(
+  data = cart_predictions,
+  reference = test_data$y,
+  positive = "yes"
+)
+
+cart_confusion_matrix
+```
+
+The classification performance of CART is evaluated using accuracy, apparent error rate (APER), sensitivity, and specificity.
+
+The formulas are:
+
+$$\text{Accuracy} = \frac{TP + TN}{TP + TN + FP + FN}$$
+
+$$\text{APER} = 1 - \text{Accuracy}$$
+
+$$\text{Sensitivity} = \frac{TP}{TP + FN}$$
+
+$$\text{Specificity} = \frac{TN}{TN + FP}$$
+
+Where:
+
+* TP: True Positives
+* TN: True Negatives
+* FP: False Positives
+* FN: False Negatives
+
+```{r}
+cart_accuracy <- as.numeric(
+  cart_confusion_matrix$overall["Accuracy"]
+)
+
+cart_aper <- 1 - cart_accuracy
+
+cart_metrics <- data.frame(
+  Model = "CART",
+  Accuracy = cart_accuracy,
+  APER = cart_aper,
+  Sensitivity = as.numeric(
+    cart_confusion_matrix$byClass["Sensitivity"]
+  ),
+  Specificity = as.numeric(
+    cart_confusion_matrix$byClass["Specificity"]
+  )
+)
+
+kable(
+  cart_metrics,
+  digits = 4,
+  caption = "Classification Performance Measures of CART"
+)
+```
+
+*Interpretation:*
+The CART model achieved a testing accuracy of 75.45% and an apparent error rate (APER) of 24.55%. However, its sensitivity was 0%, while its specificity reached 100%. This is because the model classified every testing observation as "no," correctly identifying all actual non-subscribers but failing to identify any actual subscribers. The confusion matrix confirms this behavior, showing 9,323 correctly classified non-subscribers, 3,034 false negatives, and no true positives or false positives. Although the accuracy appears relatively high, it is equivalent to the no-information rate of 75.45%, suggesting that the model performs no better than simply predicting the majority class for every observation. Therefore, CART demonstrates poor predictive usefulness despite its seemingly acceptable overall accuracy.
+
+## 6.4 Compare Logistic Regression and CART
+
+```{r}
+model_comparison <- bind_rows(
+  logistic_metrics %>%
+    dplyr::select(
+      Model,
+      Accuracy,
+      Sensitivity,
+      Specificity
+    ),
+  cart_metrics %>%
+    dplyr::select(
+      Model,
+      Accuracy,
+      Sensitivity,
+      Specificity
+    )
+) %>%
+  mutate(
+    APER = 1 - Accuracy
+  ) %>%
+  dplyr::select(
+    Model,
+    Accuracy,
+    APER,
+    Sensitivity,
+    Specificity
+  )
+
+kable(
+  model_comparison,
+  digits = 4,
+  caption = "Comparison of Logistic Regression and CART"
+)
+```
+
+The classification performance of both models is also visualized to facilitate comparison.
+
+```{r}
+comparison_long <- model_comparison %>%
+  dplyr::select(
+    Model,
+    Accuracy,
+    Sensitivity,
+    Specificity
+  ) %>%
+  pivot_longer(
+    cols = -Model,
+    names_to = "Metric",
+    values_to = "Value"
+  )
+
+ggplot(
+  comparison_long,
+  aes(
+    x = Model,
+    y = Value,
+    fill = Metric
+  )
+) +
+  geom_col(
+    position = "dodge"
+  ) +
+  labs(
+    title = "Classification Performance Comparison",
+    x = "Classification Model",
+    y = "Performance Measure",
+    fill = "Metric"
+  ) +
+  theme_minimal()
+```
+
+*Interpretation:*
+The comparison shows that Logistic Regression slightly outperformed CART in overall classification accuracy, achieving 75.70% compared with CART's 75.45%. Logistic Regression also recorded a slightly lower APER of 24.30%, compared with CART's 24.55%. In terms of sensitivity, Logistic Regression achieved 1.75%, while CART obtained 0%, suggesting that Logistic Regression was able to correctly identify a small proportion of actual subscribers, whereas CART failed to identify any. However, CART achieved a specificity of 100%, slightly higher than Logistic Regression's 99.76%, demonstrating that both models were highly effective at identifying non-subscribers.
+
+The bar chart reinforces these findings by illustrating the nearly identical accuracy and specificity of the two models, alongside their extremely low sensitivity values. Although CART achieved perfect specificity, its inability to identify any actual subscribers makes it unsuitable for the primary objective of predicting subscription outcomes. Logistic Regression is therefore the slightly better-performing classifier because it achieved higher overall accuracy, lower APER, and nonzero sensitivity. Nevertheless, both models demonstrate considerable limitations in identifying potential subscribers, suggesting that further improvements, such as addressing class imbalance, adjusting classification thresholds, or exploring alternative classification techniques, are necessary to obtain more balanced predictive performance.
+
+# Part 7 - Neural Networks: Conceptual Discussion
+
+Neural networks are machine learning models that can be used for classification by learning complex relationships between explanatory variables and their corresponding target outcomes. Their architecture consists of three main layers: the input layer, hidden layer, and output layer. The input layer receives the predictor variables, such as age, occupation, marital status, and previous marketing interactions. The hidden layer contains interconnected neurons that process the information through weighted connections and activation functions, allowing the network to identify patterns and nonlinear relationships within the data. Finally, the output layer produces the predicted classification. For binary classification, such as predicting whether a client subscribes to a term deposit, a sigmoid activation function can be used to generate a probability between zero and one, which is subsequently converted into a predicted class using an appropriate probability threshold.
+
+The training process of a neural network commonly involves backpropagation combined with an optimization algorithm such as gradient descent. Initially, the network generates predictions using its current weights and biases, which are compared against the actual outcomes through a loss function. The resulting prediction errors are then propagated backward through the network to adjust the weights and biases, gradually minimizing the classification error. This process is repeated over multiple iterations until the model reaches an acceptable level of predictive performance or satisfies a predefined stopping condition. Through this iterative learning process, neural networks can recognize complicated patterns and interactions among explanatory variables that may not be adequately captured by simpler classification methods.
+
+Compared with logistic regression and Classification and Regression Trees (CART), neural networks provide a more flexible approach to classification. Logistic regression estimates the probability of an outcome using a logistic function and models the effects of explanatory variables through their relationships with the log-odds of the response. CART, on the other hand, uses recursive binary splitting to construct a tree that separates observations according to predictor values, producing easily interpretable decision rules. Neural networks differ from both approaches because their interconnected hidden layers allow them to learn more complex nonlinear relationships and interactions. However, this flexibility comes with greater computational requirements, more complicated parameter tuning, and reduced interpretability. Therefore, although neural networks can provide powerful classification capabilities, logistic regression and CART may remain more practical alternatives when simplicity and interpretability are important considerations.
+
+# Part 8 - Reporting and Reproducibility
+
+The analysis utilized the UCI Bank Marketing Dataset, containing 41,188 observations and 21 variables describing the demographic characteristics, financial circumstances, marketing interactions, and economic conditions of clients from a Portuguese banking institution. The primary objective of this report was to determine the factors associated with the willingness of a client to subscribe to a term deposit and then develop a classification model capable of predicting this outcome. The response variable, `y`, had two possible classifications: `yes` for clients who subscribed and `no` for those who did not. Initial exploratory analysis revealed a substantial class imbalance, with 36,548 non-subscribers (88.73%) and only 4,640 subscribers (11.27%). This imbalance represents an important consideration throughout the analysis because a model may achieve relatively high overall accuracy while performing poorly at identifying actual subscribers.
+
+During data preparation, twelve explanatory variables were selected, consisting of four numerical predictors (`Age`, `Campaign`, `Previous`, and `Euribor3m`) and eight categorical predictors (`Job`, `Marital`, `Education`, `Housing`, `Loan`, `Contact`, `Day of the Week`, and `Previous Campaign Outcome`). The variables `Duration` and `Default` were excluded from the predictive model to avoid information leakage and address the substantial number of `unknown` entries in `Default`, while `Month` was excluded because its categories were not consistently represented in the chronological training and testing subsets. Although the dataset contained no actual missing values, several categorical variables contained entries labeled `unknown`, which were retained as separate categories. The IQR analysis also identified potential outliers in `Age`, `Campaign`, and `Previous`, although these observations were not automatically removed because they may represent legitimate client characteristics. The dataset was subsequently divided chronologically into 28,831 training observations (70%) and 12,357 testing observations (30%). An important finding was that the subscription proportion differed considerably between the subsets, with subscribers representing only 5.57% of the training data but 24.55% of the testing data.
+
+Binary logistic regression was initially fitted using the selected explanatory variables to examine their relationships with the probability of term deposit subscription. The overall likelihood ratio test demonstrated that the fitted model significantly improved upon the intercept-only model, with a deviance difference of 540.11 and a p-value below $2.2 \times 10^{-16}$. The individual statistical tests identified `Euribor3m`, `Contact`, `Job`, `Age`, `Day of the Week`, and `Campaign` as statistically significant explanatory variables. Among these, `Euribor3m` demonstrated the strongest statistical contribution, with an odds ratio of 0.6202, indicating approximately 37.98% lower subscription odds for every one-unit increase, holding other predictors constant. Telephone contact was also associated with lower subscription odds, while retired and student clients demonstrated higher odds relative to the reference occupational category. However, the diagnostic evaluation revealed some limitations in the fitted model. Although no standardized deviance residuals exceeded the absolute threshold of 3, the residual plot displayed a systematic curved pattern, suggesting that some relationships may not be fully captured. Furthermore, 3,240 observations were flagged through leverage and Cook's distance criteria, with the largest Cook's distance reaching 0.01515. These findings indicate that although the model was statistically significant, potential influential observations and systematic residual patterns warrant caution when interpreting its adequacy.
+
+The classification performance of logistic regression was evaluated using the testing dataset and a probability threshold of 0.50. The model achieved an accuracy of 75.70% and an apparent error rate of 24.30%. However, its sensitivity was only 1.75%, compared with a specificity of 99.76%, demonstrating that it was considerably more effective at identifying non-subscribers than actual subscribers. The confusion matrix confirmed this limitation, as the model correctly identified 9,301 non-subscribers but only 53 subscribers out of 3,034 actual subscribers. An alternative CART classifier was subsequently developed using the same training and testing datasets. However, after selecting the optimal complexity parameter of 0.003424658 through cross-validation and pruning the tree, the resulting model contained only a single terminal node that classified every observation as a non-subscriber. Consequently, CART achieved an accuracy of 75.45%, an apparent error rate of 24.55%, a sensitivity of 0%, and a specificity of 100%. The comparison indicates that logistic regression performed slightly better than CART in overall accuracy and was able to identify some actual subscribers, whereas CART failed to identify any subscribers whatsoever.
+
+Concluding this, the findings demonstrate that logistic regression provided the better classification performance between the two evaluated models, although its predictive effectiveness remains limited by its extremely low sensitivity. Both classifiers were strongly influenced by the unequal distribution of subscription outcomes, with CART effectively defaulting to the majority class and logistic regression identifying very few positive cases using the selected probability threshold. The chronological partitioning also introduced a substantial difference in subscription prevalence between the training and testing datasets, which may have contributed to the models' limited ability to generalize to later observations. Therefore, logistic regression is the preferred classifier between the two models based on its slightly higher accuracy, lower apparent error rate, and ability to identify some subscribers, but its performance should not be considered satisfactory for identifying potential term deposit subscribers without further improvement. Future analyses could investigate alternative classification thresholds, class-balancing techniques, additional predictive variables, and more flexible classification methods to improve the identification of actual subscribers. 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
